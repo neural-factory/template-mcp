@@ -203,17 +203,46 @@ Notes:
 Use `-d` (detached) and a restart policy so the container survives reboots:
 
 ```bash
-docker run -d --name custom-mcp --restart unless-stopped \
+docker run -d --name template-mcp --restart unless-stopped \
   --env-file .env -e PORT=6510 -p 6510:6510 template-mcp
 ```
 
-View logs with `docker logs -f custom-mcp` and stop it with `docker stop custom-mcp`.
+View logs with `docker logs -f template-mcp` and stop it with `docker stop template-mcp`.
 
 Check health:
 
 ```bash
 curl -v http://localhost:6510/health
 ```
+
+### Develop Without Rebuilding (Mount Your Code)
+
+While iterating on your query or tool logic, you do not need to rebuild the image every time. Bind-mount your local source over the installed package inside the container, then just restart the container to apply changes.
+
+The package is installed at `/usr/local/lib/python3.12/site-packages/<your_package>` (the path uses `python3.12` because the base image is `python:3.12-slim`). Mount your local `src/<your_package>` over it. For this template the package is `template_mcp`:
+
+```bash
+docker run -d --name template-mcp \
+  --env-file .env -e PORT=6510 -p 6510:6510 \
+  -v "$(pwd)/src/template_mcp:/usr/local/lib/python3.12/site-packages/template_mcp" \
+  template-mcp
+```
+
+Edit, then apply and re-test:
+
+```bash
+# 1. Edit src/template_mcp/client.py (e.g. change the query) on the host
+# 2. Restart to reload the Python process (the server does not hot-reload)
+docker restart template-mcp
+# 3. Re-test
+python cli.py --url http://localhost:6510/sse
+```
+
+Notes:
+
+- Mount the package directory, not `src/`: the left side is `src/<your_package>` and the right side ends in `/<your_package>`.
+- After renaming the project with `init_template.py`, substitute your package name on both sides of the `-v` mount.
+- This is a development convenience. For the final handover, rebuild the image so the code is baked in and there is no host dependency.
 
 ## Test With The CLI
 
