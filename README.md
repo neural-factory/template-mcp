@@ -1,0 +1,276 @@
+# Custom MCP Server Template
+
+This repository is a minimal template for building a custom MCP server that can be connected to Neural Factory.
+
+It includes:
+
+- SSE and stdio MCP transports.
+- A public `/health` endpoint.
+- Optional API-key protection for Neural Factory -> MCP server traffic.
+- Optional credential forwarding from Neural Factory to the MCP server.
+- Docker packaging.
+- A root `cli.py` smoke test client.
+- One `sample_database_lookup` tool.
+- Focused tests for database query behavior and authentication plumbing.
+
+## What You Usually Edit
+
+You usually only need to edit these files:
+
+- `src/custom_mcp_template/client.py` — adapt database access for your database.
+- `src/custom_mcp_template/tools.py` — rename or adjust the single tool schema if needed.
+- `src/custom_mcp_template/config.py` — add database-specific settings if needed.
+- `.env.example` — document the runtime settings you require.
+- `pyproject.toml` — rename the package and CLI command.
+- `README.md` — replace these template instructions with your deployment notes.
+
+You can leave the reusable server/auth/Docker plumbing unchanged.
+
+## Included Tool
+
+The template exposes one tool:
+
+```text
+sample_database_lookup
+```
+
+It reads `DATABASE_CONNECTION_STRING`, calls `fetch_sample_data()` in `client.py`, and returns rows as JSON or Markdown. Replace the query in `client.py` with your real database query.
+
+Keep one tool unless you have a clear second use case. Rename it to the business action it performs, for example `crm_lookup_customer` or `core_banking_get_accounts`.
+
+## Database Connection (SQL Server)
+
+This template connects to SQL Server (on-prem or Azure SQL) using SQLAlchemy's async engine with the `aioodbc` driver. `aioodbc` uses `pyodbc` underneath, so the host or Docker image must also have the **Microsoft ODBC Driver for SQL Server** installed. The provided `Dockerfile` installs `ODBC Driver 17`.
+
+Set `DATABASE_CONNECTION_STRING` to a SQLAlchemy URL:
+
+```text
+mssql+aioodbc://USER:PASSWORD@SERVER/DATABASE?driver=ODBC+Driver+17+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
+```
+
+Notes:
+
+- Match `driver=` to the version installed on the host (e.g. `ODBC Driver 17 for SQL Server`).
+- `Encrypt=yes` is recommended; `TrustServerCertificate=yes` is common on-prem when the server uses a self-signed certificate.
+- If the password contains special characters (`@ : / # %`), URL-encode it before putting it in the string.
+- The sample query (`SELECT 1`) will fail until the ODBC driver is installed and the connection string is valid.
+
+## Initialize A New Project
+
+Clone the template, then run the initializer **inside the clone**. It edits files in place and renames the `src/` package directory; it does not generate a new folder. Run it once, before you start implementing.
+
+```bash
+git clone <template-repo-url> crm-mcp
+cd crm-mcp
+python scripts/init_template.py \
+  --project-name crm-mcp \
+  --server-name "CRM MCP" \
+  --tool-name crm_lookup_customer
+```
+
+This updates package names, CLI names, docs, and the tool name in place. It is intentionally simpler than Cookiecutter: no extra dependency, no generated hidden state, and easy to review in git.
+
+Then implement the real logic in:
+
+```text
+src/<your_package>/client.py
+src/<your_package>/tools.py
+src/<your_package>/config.py
+```
+
+## Configuration
+
+Create `.env` from the template:
+
+```bash
+cp .env.example .env
+```
+
+Default variables:
+
+```text
+MCP_SERVER_API_KEY=
+MCP_AUTH_HEADER=X-MCP-API-Key
+DATABASE_CONNECTION_STRING=mssql+aioodbc://USER:PASSWORD@SERVER/DATABASE?driver=ODBC+Driver+17+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
+```
+
+## Authentication Model
+
+There are two separate authentication layers.
+
+### Layer 1: Neural Factory To MCP Server
+
+If `MCP_SERVER_API_KEY` is empty, the MCP server accepts requests without an API key. This is common when private networking and firewall rules already protect the server.
+
+Warning: when the API key is empty, any caller that can reach this server can also override `DATABASE_CONNECTION_STRING` through a forwarded `X-NF-Credential-*` header. If you forward credentials from Neural Factory, set `MCP_SERVER_API_KEY` as well.
+
+If `MCP_SERVER_API_KEY` is set, configure Neural Factory:
+
+```text
+Authentication Type: API Key
+Header Name: X-MCP-API-Key
+Prefix: leave empty
+API Key: <shared-access-key>
+```
+
+### Layer 2: MCP Server To Downstream Service
+
+Database credentials can be:
+
+- Stored on the MCP server in `.env`.
+- Stored in Neural Factory as Credential Values and forwarded as `X-NF-Credential-*` headers.
+
+For example, a Neural Factory Credential Value named `DATABASE_CONNECTION_STRING` is forwarded as:
+
+```text
+X-NF-Credential-DATABASE-CONNECTION-STRING
+```
+
+The server prefers forwarded credentials for the current request and falls back to `.env`.
+
+## Run As A Python Package
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env
+```
+
+Before you start the server, make sure your environment variables are set. The command below does not read `.env` automatically, so export it first:
+
+```bash
+set -a && . ./.env && set +a
+PORT=6510 custom-mcp-template --transport sse
+```
+
+In another terminal:
+
+```bash
+python cli.py --url http://localhost:6510/sse
+```
+
+### Run In The Background
+
+Use `nohup` so the process keeps running after you close the terminal, and send the logs to a file:
+
+```bash
+set -a && . ./.env && set +a
+nohup env PORT=6510 custom-mcp-template --transport sse > mcp.log 2>&1 &
+```
+
+Stop it later with `pkill -f custom-mcp-template` (or `kill <pid>`).
+
+## Run With Docker
+
+```bash
+docker build -t custom-mcp-template .
+docker run --rm --env-file .env -e PORT=6510 -p 6510:6510 custom-mcp-template
+```
+
+### Build Behind A Corporate Proxy
+
+On locked-down servers the Docker build cannot reach the internet directly and must go through a proxy. If a plain `docker build` fails at `pip install` with `Temporary failure in name resolution` or `Cannot connect to proxy`, pass your proxy settings as build arguments.
+
+First confirm your proxy variables are set in the shell:
+
+```bash
+env | grep -i proxy
+```
+
+Then build, forwarding the proxy to the build (this exact command is what we used in production):
+
+```bash
+DOCKER_BUILDKIT=0 docker build --network=host \
+  --build-arg http_proxy="$http_proxy" \
+  --build-arg https_proxy="$https_proxy" \
+  --build-arg HTTP_PROXY="$HTTP_PROXY" \
+  --build-arg HTTPS_PROXY="$HTTPS_PROXY" \
+  --build-arg no_proxy="$no_proxy" \
+  --build-arg NO_PROXY="$NO_PROXY" \
+  -t custom-mcp-template .
+```
+
+Notes:
+
+- `DOCKER_BUILDKIT=0` uses the legacy builder, which honors the Docker daemon DNS (`/etc/docker/daemon.json`). The default BuildKit builder ignores it.
+- `--network=host` lets the build resolve and reach the internal proxy.
+- The proxy build args are not baked into the final image.
+- If the build still cannot resolve the proxy hostname, use the proxy IP instead. Resolve it once with `getent hosts <proxy-host>` and pass `--build-arg https_proxy=http://<PROXY_IP>:<PORT>` (and `http_proxy`).
+
+### Run In The Background
+
+Use `-d` (detached) and a restart policy so the container survives reboots:
+
+```bash
+docker run -d --name custom-mcp --restart unless-stopped \
+  --env-file .env -e PORT=6510 -p 6510:6510 custom-mcp-template
+```
+
+View logs with `docker logs -f custom-mcp` and stop it with `docker stop custom-mcp`.
+
+Check health:
+
+```bash
+curl -v http://localhost:6510/health
+```
+
+## Test With The CLI
+
+The repo ships a `cli.py` smoke-test client. Use it to verify the server end to end **before** connecting Neural Factory. The recommended order is: deploy with the default sample query, confirm the tool works, then change the query in `client.py` to the real one.
+
+After the server is running (package or Docker), call the tool:
+
+```bash
+# List discovered tools and call the default tool with JSON output
+python cli.py --url http://localhost:6510/sse
+
+# Target a remote host/port
+python cli.py --url http://<vm-ip-or-hostname>:6510/sse
+
+# Call a specific tool and choose the output format
+python cli.py --url http://localhost:6510/sse \
+  --tool sample_database_lookup \
+  --arguments '{"response_format": "json"}'
+```
+
+The CLI needs the `mcp` package available. If you are testing from a separate shell, install it first (`pip install -e ".[dev]"` in this repo, or `pip install mcp`).
+
+What to expect:
+
+- A successful run prints `Discovered tools: sample_database_lookup` followed by the query result.
+- With the default `SELECT 1` query you should see a single row (`sample_value = 1`). That confirms the server, auth, and database connection all work.
+- Once that passes, edit `SAMPLE_QUERY` in `src/custom_mcp_template/client.py` to your real query and re-run the CLI to verify the real data.
+
+## Connect From Neural Factory
+
+Create a custom MCP connection:
+
+```text
+Transport: SSE
+URL: http://<vm-ip-or-hostname>:6510/sse
+Authentication: None, unless MCP_SERVER_API_KEY is set
+```
+
+If the database connection string should be managed in Neural Factory, add `DATABASE_CONNECTION_STRING` as a Credential Value. Otherwise store it in the MCP server `.env`.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest tests -q
+ruff check .
+```
+
+## Delivery Checklist
+
+Before you go live with your custom MCP server, confirm that:
+
+- You renamed `sample_database_lookup` to a service-specific tool name.
+- You documented and tested `DATABASE_CONNECTION_STRING`.
+- Your `.env` is ignored by git.
+- `/health` is reachable from the Neural Factory environment.
+- `python cli.py --url http://<host>:<port>/sse` succeeds.
+- Your mocked tests pass without real credentials.
+- Your tool responses do not expose secrets or raw internal errors.
+
