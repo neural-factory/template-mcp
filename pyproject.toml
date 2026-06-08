@@ -1,5 +1,5 @@
 [project]
-name = "custom-mcp-template"
+name = "template-mcp"
 version = "0.1.0"
 description = "Template for building custom MCP servers for Neural Factory."
 requires-python = ">=3.12"
@@ -22,7 +22,7 @@ dev = [
 ]
 
 [project.scripts]
-custom-mcp-template = "custom_mcp_template.server:main"
+template-mcp = "template_mcp.server:main"
 
 [build-system]
 requires = ["setuptools>=80.0.0,<81"]

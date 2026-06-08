@@ -12,15 +12,15 @@ from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 from starlette.responses import PlainTextResponse
 
-from custom_mcp_template import tools
-from custom_mcp_template.config import reset_request_credentials, set_request_credentials
+from template_mcp import tools
+from template_mcp.config import reset_request_credentials, set_request_credentials
 
-SERVER_NAME = "Custom MCP Template"
+SERVER_NAME = "Template MCP"
 SERVER_VERSION = "0.1.0"
 DEFAULT_PORT = 8080
 FORWARDED_CREDENTIAL_PREFIX = "x-nf-credential-"
 
-logger = logging.getLogger("custom-mcp-template")
+logger = logging.getLogger("template-mcp")
 
 
 class CustomMCPServer:

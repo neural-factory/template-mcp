@@ -22,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from custom_mcp_template.config import AppSettings
+from template_mcp.config import AppSettings
 
 SAMPLE_QUERY = "SELECT 1 AS sample_value"
 

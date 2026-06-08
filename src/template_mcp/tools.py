@@ -14,8 +14,8 @@ from typing import Any
 
 from mcp.types import TextContent, Tool
 
-from custom_mcp_template import client
-from custom_mcp_template.config import AppSettings, load_settings
+from template_mcp import client
+from template_mcp.config import AppSettings, load_settings
 
 ToolResult = list[TextContent]
 SettingsProvider = Callable[[], AppSettings]

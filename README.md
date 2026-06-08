@@ -17,9 +17,9 @@ It includes:
 
 You usually only need to edit these files:
 
-- `src/custom_mcp_template/client.py` — adapt database access for your database.
-- `src/custom_mcp_template/tools.py` — rename or adjust the single tool schema if needed.
-- `src/custom_mcp_template/config.py` — add database-specific settings if needed.
+- `src/template_mcp/client.py` — adapt database access for your database.
+- `src/template_mcp/tools.py` — rename or adjust the single tool schema if needed.
+- `src/template_mcp/config.py` — add database-specific settings if needed.
 - `.env.example` — document the runtime settings you require.
 - `pyproject.toml` — rename the package and CLI command.
 - `README.md` — replace these template instructions with your deployment notes.
@@ -141,7 +141,7 @@ Before you start the server, make sure your environment variables are set. The c
 
 ```bash
 set -a && . ./.env && set +a
-PORT=6510 custom-mcp-template --transport sse
+PORT=6510 template-mcp --transport sse
 ```
 
 In another terminal:
@@ -156,16 +156,16 @@ Use `nohup` so the process keeps running after you close the terminal, and send 
 
 ```bash
 set -a && . ./.env && set +a
-nohup env PORT=6510 custom-mcp-template --transport sse > mcp.log 2>&1 &
+nohup env PORT=6510 template-mcp --transport sse > mcp.log 2>&1 &
 ```
 
-Stop it later with `pkill -f custom-mcp-template` (or `kill <pid>`).
+Stop it later with `pkill -f template-mcp` (or `kill <pid>`).
 
 ## Run With Docker
 
 ```bash
-docker build -t custom-mcp-template .
-docker run --rm --env-file .env -e PORT=6510 -p 6510:6510 custom-mcp-template
+docker build -t template-mcp .
+docker run --rm --env-file .env -e PORT=6510 -p 6510:6510 template-mcp
 ```
 
 ### Build Behind A Corporate Proxy
@@ -188,7 +188,7 @@ DOCKER_BUILDKIT=0 docker build --network=host \
   --build-arg HTTPS_PROXY="$HTTPS_PROXY" \
   --build-arg no_proxy="$no_proxy" \
   --build-arg NO_PROXY="$NO_PROXY" \
-  -t custom-mcp-template .
+  -t template-mcp .
 ```
 
 Notes:
@@ -204,7 +204,7 @@ Use `-d` (detached) and a restart policy so the container survives reboots:
 
 ```bash
 docker run -d --name custom-mcp --restart unless-stopped \
-  --env-file .env -e PORT=6510 -p 6510:6510 custom-mcp-template
+  --env-file .env -e PORT=6510 -p 6510:6510 template-mcp
 ```
 
 View logs with `docker logs -f custom-mcp` and stop it with `docker stop custom-mcp`.
@@ -240,7 +240,7 @@ What to expect:
 
 - A successful run prints `Discovered tools: sample_database_lookup` followed by the query result.
 - With the default `SELECT 1` query you should see a single row (`sample_value = 1`). That confirms the server, auth, and database connection all work.
-- Once that passes, edit `SAMPLE_QUERY` in `src/custom_mcp_template/client.py` to your real query and re-run the CLI to verify the real data.
+- Once that passes, edit `SAMPLE_QUERY` in `src/template_mcp/client.py` to your real query and re-run the CLI to verify the real data.
 
 ## Connect From Neural Factory
 

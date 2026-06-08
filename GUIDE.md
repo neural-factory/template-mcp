@@ -121,7 +121,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env
-PORT=6510 custom-mcp-template --transport sse
+PORT=6510 template-mcp --transport sse
 ```
 
 Smoke test:
@@ -142,8 +142,8 @@ python cli.py \
 ## 8. Run In Docker
 
 ```bash
-docker build -t custom-mcp-template .
-docker run --rm --env-file .env -e PORT=6510 -p 6510:6510 custom-mcp-template
+docker build -t template-mcp .
+docker run --rm --env-file .env -e PORT=6510 -p 6510:6510 template-mcp
 ```
 
 Use a port that is opened by the client network team.

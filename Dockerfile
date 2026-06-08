@@ -29,5 +29,5 @@ USER appuser
 
 EXPOSE 8080
 
-CMD ["custom-mcp-template", "--transport", "sse"]
+CMD ["template-mcp", "--transport", "sse"]
 

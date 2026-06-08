@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from custom_mcp_template import client, tools
-from custom_mcp_template.config import AppSettings
+from template_mcp import client, tools
+from template_mcp.config import AppSettings
 
 TEST_SETTINGS = AppSettings(database_connection_string="driver://database")
 

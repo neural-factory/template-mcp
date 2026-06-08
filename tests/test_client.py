@@ -1,8 +1,8 @@
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from custom_mcp_template import client
-from custom_mcp_template.config import AppSettings
+from template_mcp import client
+from template_mcp.config import AppSettings
 
 TEST_SETTINGS = AppSettings(database_connection_string="driver://database")
 

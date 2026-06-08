@@ -1,7 +1,7 @@
 from starlette.datastructures import Headers
 
-from custom_mcp_template.config import load_settings, reset_request_credentials, set_request_credentials
-from custom_mcp_template.server import _extract_forwarded_credentials, _validate_inbound_api_key
+from template_mcp.config import load_settings, reset_request_credentials, set_request_credentials
+from template_mcp.server import _extract_forwarded_credentials, _validate_inbound_api_key
 
 
 def test_01_forwarded_credentials_override_environment(monkeypatch):

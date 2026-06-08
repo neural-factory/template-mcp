@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_PACKAGE = "custom_mcp_template"
+DEFAULT_PACKAGE = "template_mcp"
 
 
 def main() -> None:
@@ -24,9 +24,9 @@ def main() -> None:
     server_name = args.server_name or args.project_name.replace("-", " ").title()
 
     replacements = {
-        "custom-mcp-template": args.project_name,
-        "custom_mcp_template": package_name,
-        "Custom MCP Template": server_name,
+        "template-mcp": args.project_name,
+        "template_mcp": package_name,
+        "Template MCP": server_name,
         "sample_database_lookup": args.tool_name,
     }
 
