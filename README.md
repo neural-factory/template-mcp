@@ -4,12 +4,12 @@ This repository is a minimal template for building a custom MCP server that can 
 
 It includes:
 
-- SSE and stdio MCP transports.
+- Streamable HTTP (`/mcp`), legacy SSE (`/sse`) and stdio MCP transports.
 - A public `/health` endpoint.
 - Optional API-key protection for Neural Factory -> MCP server traffic.
 - Optional credential forwarding from Neural Factory to the MCP server.
 - Docker packaging.
-- A root `cli.py` smoke test client.
+- A root `cli.py` smoke test client and a `check-mcp.sh` curl-only smoke test.
 - One `sample_database_lookup` tool.
 - Focused tests for database query behavior and authentication plumbing.
 
@@ -94,13 +94,40 @@ MCP_AUTH_HEADER=X-MCP-API-Key
 DATABASE_CONNECTION_STRING=mssql+aioodbc://USER:PASSWORD@SERVER/DATABASE?driver=ODBC+Driver+17+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
 ```
 
+## Transports
+
+The container serves two MCP transports on the same port:
+
+| Path | Transport | Use |
+|---|---|---|
+| `/mcp` | Streamable HTTP, stateless, JSON responses | **Recommended.** Every call is a single `POST` with a complete JSON response. Works through API gateways and reverse proxies that buffer responses, enforce request timeouts, or load-balance across replicas. Nothing needs to stream and no session header needs forwarding. |
+| `/sse` (+ `/messages/`) | SSE (legacy) | Direct connections only. Requires a proxy that streams responses without buffering and routes `/messages/` POSTs to the same instance. Kept for existing deployments. |
+
+Both are protected by the same inbound authentication (see below). `GET /mcp` returns `405` on purpose: this
+server never initiates messages, so it offers no server-to-client stream.
+
+When publishing the server through an API gateway, expose `POST <prefix>/mcp` and `GET <prefix>/health`. The
+`/sse` and `/messages/` paths do not need to be published.
+
+### Serve Under A Path Prefix (Reverse Proxy / API Gateway)
+
+When a proxy routes a path prefix to the server **without stripping it** (the default for an OpenShift Route
+and for most API gateways), set `MCP_BASE_PATH` so the server serves that prefix itself:
+
+```bash
+docker run --rm --env-file .env -e MCP_BASE_PATH=/crm-mcp -p 8080:8080 template-mcp
+```
+
+The server then serves `/crm-mcp/mcp`, `/crm-mcp/health`, `/crm-mcp/sse` and `/crm-mcp/messages/`. The
+alternative is to strip the prefix at the proxy and leave `MCP_BASE_PATH` empty. Use one approach, never both.
+
 ## Authentication Model
 
 There are two separate authentication layers.
 
 ### Layer 1: Neural Factory To MCP Server
 
-If `MCP_SERVER_API_KEY` is empty, the MCP server accepts requests without an API key. This is common when private networking and firewall rules already protect the server.
+If `MCP_SERVER_API_KEY` is empty, the MCP server accepts requests without an API key. This is common when private networking and firewall rules already protect the server, or when an API gateway in front of it validates an OAuth2 token before forwarding the request (the gateway then holds the credentials, not this server).
 
 Warning: when the API key is empty, any caller that can reach this server can also override `DATABASE_CONNECTION_STRING` through a forwarded `X-NF-Credential-*` header. If you forward credentials from Neural Factory, set `MCP_SERVER_API_KEY` as well.
 
@@ -141,13 +168,13 @@ Before you start the server, make sure your environment variables are set. The c
 
 ```bash
 set -a && . ./.env && set +a
-PORT=6510 template-mcp --transport sse
+PORT=6510 template-mcp --transport http
 ```
 
 In another terminal:
 
 ```bash
-python cli.py --url http://localhost:6510/sse
+python cli.py --url http://localhost:6510/mcp
 ```
 
 ### Run In The Background
@@ -156,7 +183,7 @@ Use `nohup` so the process keeps running after you close the terminal, and send 
 
 ```bash
 set -a && . ./.env && set +a
-nohup env PORT=6510 template-mcp --transport sse > mcp.log 2>&1 &
+nohup env PORT=6510 template-mcp --transport http > mcp.log 2>&1 &
 ```
 
 Stop it later with `pkill -f template-mcp` (or `kill <pid>`).
@@ -235,7 +262,7 @@ Edit, then apply and re-test:
 # 2. Restart to reload the Python process (the server does not hot-reload)
 docker restart template-mcp
 # 3. Re-test
-python cli.py --url http://localhost:6510/sse
+python cli.py --url http://localhost:6510/mcp
 ```
 
 Notes:
@@ -252,15 +279,26 @@ After the server is running (package or Docker), call the tool:
 
 ```bash
 # List discovered tools and call the default tool with JSON output
-python cli.py --url http://localhost:6510/sse
+python cli.py --url http://localhost:6510/mcp
 
 # Target a remote host/port
-python cli.py --url http://<vm-ip-or-hostname>:6510/sse
+python cli.py --url http://<vm-ip-or-hostname>:6510/mcp
+
+# Through an OAuth-protected API gateway route
+python cli.py --url https://<gateway>/<prefix>/mcp --bearer <oauth-access-token>
 
 # Call a specific tool and choose the output format
-python cli.py --url http://localhost:6510/sse \
+python cli.py --url http://localhost:6510/mcp \
   --tool sample_database_lookup \
   --arguments '{"response_format": "json"}'
+```
+
+`check-mcp.sh` does the protocol handshake with plain `curl`, useful on hosts without Python packages:
+
+```bash
+./check-mcp.sh http://<vm-ip-or-hostname>:6510
+MCP_BEARER=<oauth-access-token> ./check-mcp.sh https://<gateway>/<prefix>
+./check-mcp.sh --sse http://<vm-ip-or-hostname>:6510          # legacy SSE transport
 ```
 
 The CLI needs the `mcp` package available. If you are testing from a separate shell, install it first (`pip install -e ".[dev]"` in this repo, or `pip install mcp`).
@@ -276,10 +314,13 @@ What to expect:
 Create a custom MCP connection:
 
 ```text
-Transport: SSE
-URL: http://<vm-ip-or-hostname>:6510/sse
-Authentication: None, unless MCP_SERVER_API_KEY is set
+Transport: Streamable HTTP
+URL: http://<vm-ip-or-hostname>:6510/mcp   (or the gateway route: https://<gateway>/<prefix>/mcp)
+Authentication: None, API Key when MCP_SERVER_API_KEY is set, or OAuth2 client credentials when an
+                API gateway in front of the server issues and validates tokens
 ```
+
+The legacy SSE transport remains available at `/sse` for direct connections that predate `/mcp`.
 
 If the database connection string should be managed in Neural Factory, add `DATABASE_CONNECTION_STRING` as a Credential Value. Otherwise store it in the MCP server `.env`.
 
@@ -299,7 +340,7 @@ Before you go live with your custom MCP server, confirm that:
 - You documented and tested `DATABASE_CONNECTION_STRING`.
 - Your `.env` is ignored by git.
 - `/health` is reachable from the Neural Factory environment.
-- `python cli.py --url http://<host>:<port>/sse` succeeds.
+- `python cli.py --url http://<host>:<port>/mcp` succeeds from the Neural Factory environment (through the gateway if one is used).
 - Your mocked tests pass without real credentials.
 - Your tool responses do not expose secrets or raw internal errors.
 

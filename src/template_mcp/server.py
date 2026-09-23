@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 import secrets
@@ -7,10 +8,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import click
+import uvicorn
 from mcp.server.lowlevel import Server
+from mcp.server.sse import SseServerTransport
 from mcp.server.stdio import stdio_server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import TextContent, Tool
+from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, Route
 
 from template_mcp import tools
 from template_mcp.config import reset_request_credentials, set_request_credentials
@@ -47,39 +53,76 @@ class CustomMCPServer:
         async with stdio_server() as streams:
             await self.app.run(streams[0], streams[1], self.app.create_initialization_options())
 
-    def run_sse(self, port: int, debug: bool) -> None:
-        try:
-            import uvicorn
-            from mcp.server.sse import SseServerTransport
-            from starlette.applications import Starlette
-            from starlette.routing import Mount, Route
-        except ImportError as exc:
-            raise RuntimeError("SSE transport requires the 'sse' optional dependencies.") from exc
+    def build_http_app(self, base_path: str = "", debug: bool = False) -> Starlette:
+        """Build the ASGI app serving every HTTP transport under ``base_path``.
 
-        sse = SseServerTransport("/messages/")
+        Routes:
+          ``{base_path}/health``     liveness probe, unauthenticated
+          ``{base_path}/mcp``        MCP streamable HTTP, stateless with JSON responses
+          ``{base_path}/sse``        legacy MCP SSE transport (with ``{base_path}/messages/``)
+
+        The ``/mcp`` endpoint answers each request with a complete JSON body and keeps no
+        session state, so it works through API gateways that buffer responses or spread
+        requests across replicas. The SSE routes require a proxy that streams responses
+        and routes the ``messages/`` POSTs to the same instance that holds the stream.
+        """
+        base_path = normalize_base_path(base_path)
+        health_path = f"{base_path}/health"
+        mcp_path = f"{base_path}/mcp"
+        sse_path = f"{base_path}/sse"
+        messages_path = f"{base_path}/messages/"
+
+        mcp_app = self.app
+        session_manager = StreamableHTTPSessionManager(app=mcp_app, json_response=True, stateless=True)
+
+        # The SSE handshake advertises this path back to the client as the endpoint for
+        # every subsequent JSON-RPC POST. It must be the path as seen by the client, so
+        # any reverse-proxy prefix that is forwarded rather than stripped belongs here.
+        sse = SseServerTransport(messages_path)
 
         async def health(_request):
             return PlainTextResponse("ok\n")
 
-        mcp_app = self.app
+        # This server never initiates messages, so the optional server-to-client stream a
+        # GET would open has nothing to carry. Refusing it keeps every request/response
+        # bounded, which is what lets the endpoint work through a buffering gateway.
+        no_server_stream = PlainTextResponse(
+            "Method Not Allowed: this server does not offer a server-initiated stream\n",
+            status_code=405,
+            headers={"Allow": "POST"},
+        )
+
+        class StreamableHttpEndpoint:
+            async def __call__(self, scope, receive, send):
+                if scope["method"] == "GET":
+                    await no_server_stream(scope, receive, send)
+                    return
+                await session_manager.handle_request(scope, receive, send)
 
         class SseEndpoint:
             async def __call__(self, scope, receive, send):
                 async with sse.connect_sse(scope, receive, send) as streams:
                     await mcp_app.run(streams[0], streams[1], mcp_app.create_initialization_options())
 
+        @contextlib.asynccontextmanager
+        async def lifespan(_app):
+            async with session_manager.run():
+                yield
+
         starlette_app = Starlette(
             debug=debug,
             routes=[
-                Route("/health", endpoint=health),
-                Route("/sse", endpoint=SseEndpoint()),
-                Mount("/messages/", app=sse.handle_post_message),
+                Route(health_path, endpoint=health),
+                Route(mcp_path, endpoint=StreamableHttpEndpoint()),
+                Route(sse_path, endpoint=SseEndpoint()),
+                Mount(messages_path, app=sse.handle_post_message),
             ],
+            lifespan=lifespan,
         )
 
         @starlette_app.middleware("http")
         async def authenticate_and_capture_credentials(request, call_next):
-            if request.url.path != "/health":
+            if request.url.path != health_path:
                 auth_error = _validate_inbound_api_key(request.headers)
                 if auth_error:
                     return auth_error
@@ -90,7 +133,17 @@ class CustomMCPServer:
             finally:
                 reset_request_credentials(token)
 
-        uvicorn.run(starlette_app, host="0.0.0.0", port=port, log_level="debug" if debug else "info")
+        return starlette_app
+
+    def run_http(self, port: int, debug: bool, base_path: str = "") -> None:
+        app = self.build_http_app(base_path=base_path, debug=debug)
+        uvicorn.run(app, host="0.0.0.0", port=port, log_level="debug" if debug else "info")
+
+
+def normalize_base_path(base_path: str | None) -> str:
+    """Return a base path as either "" or "/segment", tolerating missing or trailing slashes."""
+    stripped = (base_path or "").strip().strip("/")
+    return f"/{stripped}" if stripped else ""
 
 
 def build_server() -> CustomMCPServer:
@@ -129,24 +182,45 @@ def _extract_forwarded_credentials(headers) -> dict[str, str]:
 
 
 @click.command()
-@click.option("--transport", type=click.Choice(["stdio", "sse"]), default="stdio", help="MCP transport to use.")
+@click.option(
+    "--transport",
+    type=click.Choice(["stdio", "http", "sse"]),
+    default="stdio",
+    help="MCP transport to use. 'http' serves streamable HTTP at /mcp and legacy SSE at /sse; "
+    "'sse' is an alias of 'http' kept for existing deployments.",
+)
 @click.option(
     "--port",
     default=DEFAULT_PORT,
     envvar="PORT",
     show_default=True,
     type=int,
-    help="Port for SSE transport.",
+    help="Port for the HTTP transports.",
+)
+@click.option(
+    "--base-path",
+    default="",
+    envvar="MCP_BASE_PATH",
+    show_default=True,
+    help="Path prefix to serve under, e.g. /crm-mcp. Set this when a reverse proxy or API gateway "
+    "forwards the prefix instead of stripping it.",
 )
 @click.option("--debug", is_flag=True, help="Enable debug logging.")
-def main(transport: str, port: int, debug: bool) -> int:
+def main(transport: str, port: int, base_path: str, debug: bool) -> int:
     logging.basicConfig(level=logging.DEBUG if debug else logging.INFO)
     server = build_server()
     logger.info("Starting %s v%s with %s transport", SERVER_NAME, SERVER_VERSION, transport)
 
     try:
-        if transport == "sse":
-            server.run_sse(port=port, debug=debug)
+        if transport in ("http", "sse"):
+            normalized = normalize_base_path(base_path)
+            logger.info(
+                "Serving streamable HTTP at %s/mcp, legacy SSE at %s/sse (messages at %s/messages/)",
+                normalized,
+                normalized,
+                normalized,
+            )
+            server.run_http(port=port, debug=debug, base_path=base_path)
         else:
             asyncio.run(server.run_stdio())
     except KeyboardInterrupt:
@@ -161,4 +235,3 @@ def main(transport: str, port: int, debug: bool) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

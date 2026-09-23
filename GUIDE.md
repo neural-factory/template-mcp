@@ -121,20 +121,20 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env
-PORT=6510 template-mcp --transport sse
+PORT=6510 template-mcp --transport http
 ```
 
 Smoke test:
 
 ```bash
-python cli.py --url http://localhost:6510/sse
+python cli.py --url http://localhost:6510/mcp
 ```
 
 Call a specific tool:
 
 ```bash
 python cli.py \
-  --url http://localhost:6510/sse \
+  --url http://localhost:6510/mcp \
   --tool sample_database_lookup \
   --arguments '{"response_format": "json"}'
 ```
@@ -148,13 +148,20 @@ docker run --rm --env-file .env -e PORT=6510 -p 6510:6510 template-mcp
 
 Use a port that is opened by the client network team.
 
+Serve MCP over **streamable HTTP in stateless mode with JSON responses** (`/mcp`, the default here). Each
+call is an ordinary `POST` with a complete response, which is the only shape that reliably passes through
+API gateways: they buffer responses, enforce per-request timeouts, and spread requests across replicas, all
+of which break the long-lived stream the SSE transport depends on. When the server sits behind a gateway or
+a proxy that forwards a path prefix, set `MCP_BASE_PATH` to that prefix and publish `POST <prefix>/mcp`
+plus `GET <prefix>/health`.
+
 ## 9. Connect From Neural Factory
 
 Use:
 
 ```text
-Transport: SSE
-URL: http://<server-ip>:<port>/sse
+Transport: Streamable HTTP
+URL: http://<server-ip>:<port>/mcp   (or the gateway route: https://<gateway>/<prefix>/mcp)
 ```
 
 If `MCP_SERVER_API_KEY` is configured:

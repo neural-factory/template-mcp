@@ -1,15 +1,34 @@
-"""Smoke test a running custom MCP server."""
+"""Smoke test a running custom MCP server with the real MCP client.
+
+    python cli.py --url http://localhost:6510/mcp
+    python cli.py --url https://gateway/prefix/mcp --bearer "$TOKEN"   # through an OAuth-protected gateway
+    python cli.py --url http://localhost:6510/sse                       # legacy SSE transport
+
+The transport is chosen from the URL: a path ending in /sse uses SSE, anything else streamable HTTP.
+"""
 
 import argparse
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 from mcp.client.session import ClientSession
 from mcp.client.sse import sse_client
+from mcp.client.streamable_http import streamablehttp_client
 
 
-async def _run(url: str, tool: str, arguments: dict) -> None:
-    async with sse_client(url) as streams, ClientSession(*streams) as session:
+@asynccontextmanager
+async def _connect(url: str, headers: dict[str, str]):
+    if url.rstrip("/").endswith("/sse"):
+        async with sse_client(url, headers=headers) as (read, write):
+            yield read, write
+    else:
+        async with streamablehttp_client(url, headers=headers) as (read, write, _):
+            yield read, write
+
+
+async def _run(url: str, headers: dict[str, str], tool: str, arguments: dict) -> None:
+    async with _connect(url, headers) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
         tool_names = [item.name for item in tools.tools]
@@ -25,7 +44,9 @@ async def _run(url: str, tool: str, arguments: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Smoke test a running custom MCP server.")
-    parser.add_argument("--url", default="http://localhost:6510/sse", help="MCP SSE URL.")
+    parser.add_argument("--url", default="http://localhost:6510/mcp", help="MCP endpoint URL (/mcp or legacy /sse).")
+    parser.add_argument("--bearer", default="", help="Value for 'Authorization: Bearer <token>' (e.g. gateway OAuth).")
+    parser.add_argument("--api-key", default="", help="Value for the X-MCP-API-Key header (MCP_SERVER_API_KEY).")
     parser.add_argument("--tool", default="sample_database_lookup", help="Tool name to call.")
     parser.add_argument(
         "--arguments",
@@ -34,9 +55,14 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    asyncio.run(_run(args.url, args.tool, json.loads(args.arguments)))
+    headers = {}
+    if args.bearer:
+        headers["Authorization"] = f"Bearer {args.bearer}"
+    if args.api_key:
+        headers["X-MCP-API-Key"] = args.api_key
+
+    asyncio.run(_run(args.url, headers, args.tool, json.loads(args.arguments)))
 
 
 if __name__ == "__main__":
     main()
-
