@@ -96,6 +96,14 @@ The server already supports:
 
 You usually do not need to change `server.py`.
 
+### Per-user data
+
+When a tool must answer for the user the agent is acting for, read
+`template_mcp.identity.current_caller().email` and bind it as a parameter of the fixed
+query (`WHERE owner_email = :user_email`). Neural Factory sends it only when
+**Send user email to server** is enabled on the toolkit; refuse the call when it is
+missing rather than returning everyone's data.
+
 ## 6. Test With Mocked Data First
 
 Tests should prove the tool contract without live credentials:

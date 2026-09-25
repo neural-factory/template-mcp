@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -16,13 +18,16 @@ class FakeResult:
 
 
 class FakeConnection:
+    executed: ClassVar[list] = []
+
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, _exc_type, _exc, _tb):
         return None
 
-    async def execute(self, _query):
+    async def execute(self, query, params=None):
+        FakeConnection.executed.append((str(query), params))
         return FakeResult()
 
 
@@ -54,7 +59,7 @@ async def test_02_fetch_sample_data_returns_rows(monkeypatch):
 @pytest.mark.asyncio
 async def test_03_fetch_sample_data_sanitizes_database_errors(monkeypatch):
     class FailingConnection(FakeConnection):
-        async def execute(self, _query):
+        async def execute(self, _query, _params=None):
             raise SQLAlchemyError("secret driver error")
 
     class FailingEngine(FakeEngine):
@@ -73,3 +78,16 @@ def test_04_database_error_message_is_sanitized():
         == "Database query failed. Check the connection string, query, and database permissions."
     )
 
+
+@pytest.mark.asyncio
+async def test_90_caller_email_is_bound_as_a_query_parameter(monkeypatch):
+    FakeConnection.executed.clear()
+    monkeypatch.setattr(client, "create_async_engine", lambda _connection_string: FakeEngine())
+
+    await client.fetch_sample_data(TEST_SETTINGS, user_email="ana@bank.test")
+    await client.fetch_sample_data(TEST_SETTINGS)
+
+    (query, params), (_, no_caller) = FakeConnection.executed
+    assert ":user_email" in query and "ana@bank.test" not in query
+    assert params == {"user_email": "ana@bank.test"}
+    assert no_caller == {"user_email": None}

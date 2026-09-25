@@ -9,6 +9,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.types import TextContent, Tool
 
 from template_mcp.config import load_settings
+from template_mcp.identity import current_caller
 from template_mcp.server import CustomMCPServer
 
 BASE_PATH = "/template-mcp"
@@ -17,11 +18,15 @@ ORIGIN = "http://mcp.test"
 
 def _echo_tools() -> list[Tool]:
     return [
-        Tool(name="echo_settings", description="Echo the resolved connection string.", inputSchema={"type": "object"})
+        Tool(name="echo_settings", description="Echo the resolved connection string.", inputSchema={"type": "object"}),
+        Tool(name="echo_caller", description="Echo the caller from _meta.", inputSchema={"type": "object"}),
     ]
 
 
 async def _echo_handler(name: str, arguments: dict | None) -> list[TextContent]:
+    if name == "echo_caller":
+        caller = current_caller()
+        return [TextContent(type="text", text=f"{caller.email or '-'}|{caller.user_id or '-'}")]
     settings = load_settings()
     return [TextContent(type="text", text=f"{name}:{settings.database_connection_string or '-'}")]
 
@@ -70,7 +75,7 @@ async def test_01_streamable_http_lists_and_calls_tools():
         tools = await session.list_tools()
         result = await session.call_tool("echo_settings", {})
 
-    assert [tool.name for tool in tools.tools] == ["echo_settings"]
+    assert [tool.name for tool in tools.tools] == ["echo_settings", "echo_caller"]
     assert result.content[0].text == "echo_settings:-"
 
 
@@ -136,3 +141,24 @@ async def test_06_legacy_sse_route_is_still_served():
     assert unknown.status_code == 404
     # The SSE transport owns the messages path; an unknown session is rejected by it, not by routing.
     assert messages.status_code != 404
+
+
+CALLER_META = {"neuralfactory.ai/user_email": "ana@bank.test", "neuralfactory.ai/user_id": "u-1"}
+
+
+@pytest.mark.asyncio
+async def test_07_caller_from_meta_reaches_the_tool_and_the_audit_log(caplog):
+    caplog.set_level("INFO", logger="template-mcp.audit")
+    async with _running_app() as (app, _), _mcp_session(app) as session:
+        with_caller = await session.call_tool("echo_caller", {"q": 1}, meta=CALLER_META)
+        without_caller = await session.call_tool("echo_caller", {})
+
+    assert with_caller.content[0].text == "ana@bank.test|u-1"
+    assert without_caller.content[0].text == "-|-"
+
+    import json
+
+    audit = [json.loads(r.getMessage()) for r in caplog.records if r.name == "template-mcp.audit"]
+    assert audit[0]["tool"] == "echo_caller" and audit[0]["user_email"] == "ana@bank.test"
+    assert audit[0]["arguments"] == {"q": 1} and audit[0]["status"] == "ok"
+    assert audit[1]["user_email"] is None

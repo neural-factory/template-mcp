@@ -6,6 +6,10 @@ To create a real custom MCP server:
 1. Rename `sample_database_lookup` to a service-specific tool name if needed.
 2. Replace the fixed query in client.py with the client's real database query.
 3. Keep response payloads small and agent-friendly.
+
+``current_caller()`` returns the Neural Factory user the agent is acting for when
+the toolkit sends it. Pass its ``email`` into queries that must only return that
+user's data, and refuse the call when such a tool receives no caller.
 """
 
 import json
@@ -16,6 +20,7 @@ from mcp.types import TextContent, Tool
 
 from template_mcp import client
 from template_mcp.config import AppSettings, load_settings
+from template_mcp.identity import current_caller
 
 ToolResult = list[TextContent]
 SettingsProvider = Callable[[], AppSettings]
@@ -71,7 +76,7 @@ async def _sample_database_lookup(settings: AppSettings, arguments: dict[str, An
     response_format = _response_format(arguments)
 
     try:
-        rows = await client.fetch_sample_data(settings)
+        rows = await client.fetch_sample_data(settings, user_email=current_caller().email)
     except RuntimeError as exc:
         return _text(f"Error: {exc}")
 
@@ -114,4 +119,3 @@ def _markdown_table(rows: list[dict[str, Any]]) -> str:
 
 def _text(text: str) -> ToolResult:
     return [TextContent(type="text", text=text)]
-

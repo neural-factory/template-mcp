@@ -24,10 +24,14 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from template_mcp.config import AppSettings
 
-SAMPLE_QUERY = "SELECT 1 AS sample_value"
+# Bound parameters, never string formatting. ``:user_email`` is the Neural Factory user
+# the agent is acting for (see identity.py); it is NULL when the platform sent none.
+# A real per-user query looks like:
+#   SELECT account_no, balance FROM dbo.accounts WHERE owner_email = :user_email
+SAMPLE_QUERY = "SELECT 1 AS sample_value, :user_email AS requested_by"
 
 
-async def fetch_sample_data(settings: AppSettings) -> list[dict[str, Any]]:
+async def fetch_sample_data(settings: AppSettings, user_email: str | None = None) -> list[dict[str, Any]]:
     """Run the template database query.
 
     Keep the query inside this function. Do not accept raw SQL from tool
@@ -43,7 +47,7 @@ async def fetch_sample_data(settings: AppSettings) -> list[dict[str, Any]]:
     engine = create_async_engine(settings.database_connection_string)
     try:
         async with engine.connect() as connection:
-            result = await connection.execute(text(SAMPLE_QUERY))
+            result = await connection.execute(text(SAMPLE_QUERY), {"user_email": user_email})
             rows = result.mappings().fetchall()
             return [dict(row) for row in rows]
     except SQLAlchemyError as exc:
@@ -54,4 +58,3 @@ async def fetch_sample_data(settings: AppSettings) -> list[dict[str, Any]]:
 
 def _database_error_message(_exc: SQLAlchemyError) -> str:
     return "Database query failed. Check the connection string, query, and database permissions."
-

@@ -27,14 +27,14 @@ async def _connect(url: str, headers: dict[str, str]):
             yield read, write
 
 
-async def _run(url: str, headers: dict[str, str], tool: str, arguments: dict) -> None:
+async def _run(url: str, headers: dict[str, str], tool: str, arguments: dict, meta: dict | None) -> None:
     async with _connect(url, headers) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
         tool_names = [item.name for item in tools.tools]
         print(f"Discovered tools: {', '.join(tool_names)}")
 
-        result = await session.call_tool(tool, arguments)
+        result = await session.call_tool(tool, arguments, meta=meta)
         for item in result.content:
             try:
                 print(json.dumps(json.loads(item.text), indent=2, ensure_ascii=False))
@@ -42,11 +42,21 @@ async def _run(url: str, headers: dict[str, str], tool: str, arguments: dict) ->
                 print(item.text)
 
 
+def _caller_meta(email: str) -> dict | None:
+    return {"neuralfactory.ai/user_email": email} if email else None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Smoke test a running custom MCP server.")
     parser.add_argument("--url", default="http://localhost:6510/mcp", help="MCP endpoint URL (/mcp or legacy /sse).")
     parser.add_argument("--bearer", default="", help="Value for 'Authorization: Bearer <token>' (e.g. gateway OAuth).")
     parser.add_argument("--api-key", default="", help="Value for the X-MCP-API-Key header (MCP_SERVER_API_KEY).")
+    parser.add_argument(
+        "--user-email",
+        default="",
+        help="Send this as the calling user in the tool call's _meta, as Neural Factory does when "
+        "'Send user email to server' is enabled on the toolkit.",
+    )
     parser.add_argument("--tool", default="sample_database_lookup", help="Tool name to call.")
     parser.add_argument(
         "--arguments",
@@ -61,7 +71,7 @@ def main() -> None:
     if args.api_key:
         headers["X-MCP-API-Key"] = args.api_key
 
-    asyncio.run(_run(args.url, headers, args.tool, json.loads(args.arguments)))
+    asyncio.run(_run(args.url, headers, args.tool, json.loads(args.arguments), _caller_meta(args.user_email)))
 
 
 if __name__ == "__main__":

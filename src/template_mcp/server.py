@@ -1,9 +1,11 @@
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import secrets
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -20,6 +22,7 @@ from starlette.routing import Mount, Route
 
 from template_mcp import tools
 from template_mcp.config import reset_request_credentials, set_request_credentials
+from template_mcp.identity import caller_from_meta, reset_caller, set_caller
 
 SERVER_NAME = "Template MCP"
 SERVER_VERSION = "0.1.0"
@@ -27,6 +30,8 @@ DEFAULT_PORT = 8080
 FORWARDED_CREDENTIAL_PREFIX = "x-nf-credential-"
 
 logger = logging.getLogger("template-mcp")
+# One JSON line per tool call. Route this logger wherever the client collects audit logs.
+audit_logger = logging.getLogger("template-mcp.audit")
 
 
 class CustomMCPServer:
@@ -47,7 +52,31 @@ class CustomMCPServer:
 
         @self.app.call_tool()
         async def call_tool(name: str, arguments: dict[str, Any] | None) -> list[TextContent]:
-            return await tool_handler(name, arguments)
+            caller = caller_from_meta(self.app.request_context.meta)
+            token = set_caller(caller)
+            started = time.monotonic()
+            status = "error"
+            try:
+                result = await tool_handler(name, arguments)
+                status = "error" if _is_error_result(result) else "ok"
+                return result
+            finally:
+                reset_caller(token)
+                audit_logger.info(
+                    json.dumps(
+                        {
+                            "event": "tool_call",
+                            "tool": name,
+                            "user_email": caller.email,
+                            "user_id": caller.user_id,
+                            "arguments": arguments or {},
+                            "status": status,
+                            "duration_ms": round((time.monotonic() - started) * 1000),
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                )
 
     async def run_stdio(self) -> None:
         async with stdio_server() as streams:
@@ -144,6 +173,10 @@ def normalize_base_path(base_path: str | None) -> str:
     """Return a base path as either "" or "/segment", tolerating missing or trailing slashes."""
     stripped = (base_path or "").strip().strip("/")
     return f"/{stripped}" if stripped else ""
+
+
+def _is_error_result(result: list[TextContent]) -> bool:
+    return bool(result) and getattr(result[0], "text", "").startswith("Error:")
 
 
 def build_server() -> CustomMCPServer:

@@ -155,6 +155,50 @@ X-NF-Credential-DATABASE-CONNECTION-STRING
 
 The server prefers forwarded credentials for the current request and falls back to `.env`.
 
+## User Identity From Neural Factory
+
+When the toolkit in Neural Factory has **Send user email to server** enabled, every tool
+call carries the user the agent is acting for in the MCP request metadata (`_meta`):
+
+```json
+"_meta": {
+  "neuralfactory.ai/user_email": "ana.petrovic@bank.rs",
+  "neuralfactory.ai/user_id": "6f1c..."
+}
+```
+
+The server records it for the duration of the call (`identity.py`), and tool code reads it:
+
+```python
+from template_mcp.identity import current_caller
+
+email = current_caller().email   # None when the platform sent no caller
+```
+
+Use it to return only that user's data, always as a **bound parameter** of a fixed query,
+never formatted into SQL. The template's sample query binds it as `:user_email`:
+
+```python
+SAMPLE_QUERY = "SELECT account_no, balance FROM dbo.accounts WHERE owner_email = :user_email"
+rows = await client.fetch_sample_data(settings, user_email=current_caller().email)
+```
+
+A tool that must only answer per user should refuse the call when `current_caller().email`
+is `None`, with an error that tells the administrator to enable the switch on the toolkit.
+
+The value is asserted by Neural Factory. The server knows the platform authenticated itself
+(network, API key, or a gateway's OAuth token), not that the user did. It is right for
+scoping and audit; per-user authorization needs the bank's identity provider.
+
+Every tool call also writes one JSON line to the `template-mcp.audit` logger: tool, user
+email and id, arguments, status, duration. Route it to the client's log collection.
+
+Test locally the way the platform calls it:
+
+```bash
+python cli.py --url http://localhost:6510/mcp --user-email ana.petrovic@bank.rs
+```
+
 ## Run As A Python Package
 
 ```bash
@@ -322,6 +366,8 @@ Authentication: None, API Key when MCP_SERVER_API_KEY is set, or OAuth2 client c
 
 The legacy SSE transport remains available at `/sse` for direct connections that predate `/mcp`.
 
+Enable **Send user email to server** on the toolkit when your tools need to know which user is asking (see User Identity From Neural Factory).
+
 If the database connection string should be managed in Neural Factory, add `DATABASE_CONNECTION_STRING` as a Credential Value. Otherwise store it in the MCP server `.env`.
 
 ## Tests
@@ -343,4 +389,5 @@ Before you go live with your custom MCP server, confirm that:
 - `python cli.py --url http://<host>:<port>/mcp` succeeds from the Neural Factory environment (through the gateway if one is used).
 - Your mocked tests pass without real credentials.
 - Your tool responses do not expose secrets or raw internal errors.
+- Per-user tools read `current_caller().email`, bind it as a query parameter, and refuse the call when it is missing.
 
