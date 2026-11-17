@@ -34,6 +34,11 @@ logger = logging.getLogger("template-mcp")
 audit_logger = logging.getLogger("template-mcp.audit")
 
 
+class ToolFailed(Exception):
+    """A tool call that did not succeed. Raised so the MCP result says so (``isError``): the client
+    then knows the call failed, and an agent is told so instead of reading the text as an answer."""
+
+
 class CustomMCPServer:
     def __init__(
         self,
@@ -58,7 +63,10 @@ class CustomMCPServer:
             status = "error"
             try:
                 result = await tool_handler(name, arguments)
-                status = "error" if _is_error_result(result) else "ok"
+                if _is_error_result(result):
+                    # Handed back as content, a failure reads to an MCP client as the tool's answer.
+                    raise ToolFailed(result[0].text)
+                status = "ok"
                 return result
             finally:
                 reset_caller(token)

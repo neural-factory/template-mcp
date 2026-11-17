@@ -370,6 +370,14 @@ Enable **Send user email to server** on the toolkit when your tools need to know
 
 If the database connection string should be managed in Neural Factory, add `DATABASE_CONNECTION_STRING` as a Credential Value. Otherwise store it in the MCP server `.env`.
 
+## Tool Failures
+
+A tool that cannot do its work returns a text that starts with `Error:`. The server reports such
+a call to Neural Factory as failed (the MCP result carries `isError`), with that text. The agent is
+then told the call failed, and the step shows as failed in the run's trace, instead of the text
+being read as the tool's answer. Keep the `Error:` prefix on every failure a tool returns, and never
+return an empty result for a request that could not be carried out.
+
 ## Tests
 
 ```bash

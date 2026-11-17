@@ -20,10 +20,13 @@ def _echo_tools() -> list[Tool]:
     return [
         Tool(name="echo_settings", description="Echo the resolved connection string.", inputSchema={"type": "object"}),
         Tool(name="echo_caller", description="Echo the caller from _meta.", inputSchema={"type": "object"}),
+        Tool(name="fails", description="Fails as a tool reports a failure.", inputSchema={"type": "object"}),
     ]
 
 
 async def _echo_handler(name: str, arguments: dict | None) -> list[TextContent]:
+    if name == "fails":
+        return [TextContent(type="text", text="Error: the downstream service refused the request.")]
     if name == "echo_caller":
         caller = current_caller()
         return [TextContent(type="text", text=f"{caller.email or '-'}|{caller.user_id or '-'}")]
@@ -75,7 +78,7 @@ async def test_01_streamable_http_lists_and_calls_tools():
         tools = await session.list_tools()
         result = await session.call_tool("echo_settings", {})
 
-    assert [tool.name for tool in tools.tools] == ["echo_settings", "echo_caller"]
+    assert [tool.name for tool in tools.tools] == ["echo_settings", "echo_caller", "fails"]
     assert result.content[0].text == "echo_settings:-"
 
 
@@ -162,3 +165,22 @@ async def test_07_caller_from_meta_reaches_the_tool_and_the_audit_log(caplog):
     assert audit[0]["tool"] == "echo_caller" and audit[0]["user_email"] == "ana@bank.test"
     assert audit[0]["arguments"] == {"q": 1} and audit[0]["status"] == "ok"
     assert audit[1]["user_email"] is None
+
+
+@pytest.mark.asyncio
+async def test_08_a_failure_a_tool_reports_is_a_failed_call_not_an_answer(caplog):
+    caplog.set_level("INFO", logger="template-mcp.audit")
+    async with _running_app() as (app, _), _mcp_session(app) as session:
+        failed = await session.call_tool("fails", {})
+        answered = await session.call_tool("echo_caller", {})
+
+    # The client is told the call failed, with the tool's own words, and the next call is unaffected.
+    assert failed.isError is True
+    assert failed.content[0].text == "Error: the downstream service refused the request."
+    assert answered.isError is False
+
+    import json
+
+    audit = [json.loads(r.getMessage()) for r in caplog.records if r.name == "template-mcp.audit"]
+    assert [entry["status"] for entry in audit] == ["error", "ok"]
+
