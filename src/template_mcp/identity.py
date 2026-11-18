@@ -1,6 +1,6 @@
 """The user a Neural Factory agent is acting for, as received on each tool call.
 
-When the toolkit in Neural Factory has "Send user email to server" enabled, every
+When the connection in Neural Factory has "Send user email to server" enabled, every
 ``tools/call`` carries the caller in the request's ``_meta``::
 
     "_meta": {

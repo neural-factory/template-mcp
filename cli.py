@@ -55,7 +55,7 @@ def main() -> None:
         "--user-email",
         default="",
         help="Send this as the calling user in the tool call's _meta, as Neural Factory does when "
-        "'Send user email to server' is enabled on the toolkit.",
+        "'Send user email to server' is enabled on the connection.",
     )
     parser.add_argument("--tool", default="sample_database_lookup", help="Tool name to call.")
     parser.add_argument(

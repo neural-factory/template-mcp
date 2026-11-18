@@ -101,7 +101,7 @@ You usually do not need to change `server.py`.
 When a tool must answer for the user the agent is acting for, read
 `template_mcp.identity.current_caller().email` and bind it as a parameter of the fixed
 query (`WHERE owner_email = :user_email`). Neural Factory sends it only when
-**Send user email to server** is enabled on the toolkit; refuse the call when it is
+**Send user email to server** is enabled on the connection; refuse the call when it is
 missing rather than returning everyone's data.
 
 ## 6. Test With Mocked Data First
@@ -181,7 +181,7 @@ Prefix: empty
 API Key: same value as MCP_SERVER_API_KEY
 ```
 
-Add `DATABASE_CONNECTION_STRING` as a Credential Value only when the MCP server should receive the database connection string from Neural Factory. Otherwise store it in the MCP server `.env`.
+Add `DATABASE_CONNECTION_STRING` under **Values forwarded to the server** (Advanced, on the sign-in step) only when the MCP server should receive the database connection string from Neural Factory. Otherwise store it in the MCP server `.env`.
 
 ## 10. Keep The Template Simple
 

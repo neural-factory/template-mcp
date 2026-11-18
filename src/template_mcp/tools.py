@@ -8,7 +8,7 @@ To create a real custom MCP server:
 3. Keep response payloads small and agent-friendly.
 
 ``current_caller()`` returns the Neural Factory user the agent is acting for when
-the toolkit sends it. Pass its ``email`` into queries that must only return that
+the connection sends it. Pass its ``email`` into queries that must only return that
 user's data, and refuse the call when such a tool receives no caller.
 """
 

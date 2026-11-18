@@ -145,9 +145,9 @@ API Key: <shared-access-key>
 Database credentials can be:
 
 - Stored on the MCP server in `.env`.
-- Stored in Neural Factory as Credential Values and forwarded as `X-NF-Credential-*` headers.
+- Stored in Neural Factory under **Values forwarded to the server** (Advanced, on the connection's sign-in step) and forwarded as `X-NF-Credential-*` headers. Only these values are forwarded: the key or token Neural Factory signs in with is sent as that sign-in alone.
 
-For example, a Neural Factory Credential Value named `DATABASE_CONNECTION_STRING` is forwarded as:
+For example, a forwarded value named `DATABASE_CONNECTION_STRING` is forwarded as:
 
 ```text
 X-NF-Credential-DATABASE-CONNECTION-STRING
@@ -157,7 +157,7 @@ The server prefers forwarded credentials for the current request and falls back 
 
 ## User Identity From Neural Factory
 
-When the toolkit in Neural Factory has **Send user email to server** enabled, every tool
+When the connection in Neural Factory has **Send user email to server** enabled, every tool
 call carries the user the agent is acting for in the MCP request metadata (`_meta`):
 
 ```json
@@ -184,7 +184,7 @@ rows = await client.fetch_sample_data(settings, user_email=current_caller().emai
 ```
 
 A tool that must only answer per user should refuse the call when `current_caller().email`
-is `None`, with an error that tells the administrator to enable the switch on the toolkit.
+is `None`, with an error that tells the administrator to enable the switch on the connection.
 
 The value is asserted by Neural Factory. The server knows the platform authenticated itself
 (network, API key, or a gateway's OAuth token), not that the user did. It is right for
@@ -364,11 +364,29 @@ Authentication: None, API Key when MCP_SERVER_API_KEY is set, or OAuth2 client c
                 API gateway in front of the server issues and validates tokens
 ```
 
+In Neural Factory this is **Connections** > **Add connection** > **Custom MCP Server**, in four steps:
+
+1. **Address**: the name, the transport and the URL above.
+2. **Sign-in and identity**: under **Whose account** choose **One shared account** for a server the
+   platform signs in to as itself (no key, one API key, or the gateway's OAuth2 client credentials),
+   then the **Authentication Type**. **Send user email to server** and **Values forwarded to the
+   server** (Advanced) are on the same step.
+3. **Review tools**: the tools the server listed, each set to Allow, Ask or Deny.
+4. **Access**: who may use the connection.
+
+A server on your own network must be on the deployment's list of allowed hosts
+(`CONNECTIONS_MCP_ALLOWLIST`, set by whoever operates Neural Factory); otherwise only public
+`https` addresses are accepted.
+
+When the server or the gateway answers `401`, Neural Factory treats the connection's account as
+refused: the agent's run stops with a notice naming the connection, and nothing runs through it
+again until an Admin enters credentials the server accepts.
+
 The legacy SSE transport remains available at `/sse` for direct connections that predate `/mcp`.
 
-Enable **Send user email to server** on the toolkit when your tools need to know which user is asking (see User Identity From Neural Factory).
+Enable **Send user email to server** on the connection when your tools need to know which user is asking (see User Identity From Neural Factory).
 
-If the database connection string should be managed in Neural Factory, add `DATABASE_CONNECTION_STRING` as a Credential Value. Otherwise store it in the MCP server `.env`.
+If the database connection string should be managed in Neural Factory, add `DATABASE_CONNECTION_STRING` under **Values forwarded to the server**. Otherwise store it in the MCP server `.env`.
 
 ## Tool Failures
 

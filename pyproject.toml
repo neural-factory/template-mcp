@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "click>=8.2.0,<9",
     "mcp>=1.26.0,<2",
-    "sqlalchemy>=2.0.0,<3",
+    "sqlalchemy[asyncio]>=2.0.0,<3",
     "starlette>=0.47.0,<1",
     "uvicorn>=0.35.0,<1",
     # Async SQL Server driver. aioodbc wraps pyodbc, so the host/image also
