@@ -4,7 +4,7 @@ When the connection in Neural Factory has "Send user email to server" enabled, e
 ``tools/call`` carries the caller in the request's ``_meta``::
 
     "_meta": {
-        "neuralfactory.ai/user_email": "ana.petrovic@bank.rs",
+        "neuralfactory.ai/user_email": "ana@example.com",
         "neuralfactory.ai/user_id": "6f1c..."
     }
 
@@ -21,6 +21,8 @@ from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
+
+from template_mcp.errors import CONFIGURATION, ToolError
 
 USER_EMAIL_META_KEY = "neuralfactory.ai/user_email"
 USER_ID_META_KEY = "neuralfactory.ai/user_id"
@@ -39,6 +41,19 @@ _caller: ContextVar[Caller | None] = ContextVar("caller", default=None)
 def current_caller() -> Caller:
     """The caller of the tool call being handled; empty when the platform sent none."""
     return _caller.get() or _NO_CALLER
+
+
+def require_caller_email() -> str:
+    """The caller's email, for a tool that answers per person. Without one the call is refused:
+    such a tool must never fall back to everyone's data."""
+    email = current_caller().email
+    if not email:
+        raise ToolError(
+            CONFIGURATION,
+            "This tool answers for one person and received none. An administrator turns on "
+            "'Send user email to server' on the connection in Neural Factory.",
+        )
+    return email
 
 
 def caller_from_meta(meta: Any) -> Caller:

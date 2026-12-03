@@ -1,23 +1,24 @@
 from starlette.datastructures import Headers
 
-from template_mcp.config import load_settings, reset_request_credentials, set_request_credentials
+from template_mcp.config import reset_request_credentials, set_request_credentials, setting
 from template_mcp.server import _extract_forwarded_credentials, _validate_inbound_api_key
 
 
 def test_01_forwarded_credentials_override_environment(monkeypatch):
-    monkeypatch.setenv("DATABASE_CONNECTION_STRING", "driver://env-database")
+    monkeypatch.setenv("EXAMPLE_SETTING", "from-the-environment")
+    assert setting("EXAMPLE_SETTING") == "from-the-environment"
 
     token = set_request_credentials(
         {
-            "DATABASE_CONNECTION_STRING": "driver://header-database",
+            "EXAMPLE_SETTING": "forwarded",
         }
     )
     try:
-        settings = load_settings()
+        value = setting("EXAMPLE_SETTING")
     finally:
         reset_request_credentials(token)
 
-    assert settings.database_connection_string == "driver://header-database"
+    assert value == "forwarded"
 
 
 def test_02_extract_forwarded_credential_headers():
@@ -60,3 +61,11 @@ def test_05_inbound_api_key_accepts_bearer_prefix(monkeypatch):
 
     assert response is None
 
+
+def test_91_a_key_header_that_is_not_plain_text_is_refused_not_an_error(monkeypatch):
+    monkeypatch.setenv("MCP_SERVER_API_KEY", "expected")
+    monkeypatch.setenv("MCP_AUTH_HEADER", "X-MCP-API-Key")
+
+    response = _validate_inbound_api_key({"X-MCP-API-Key": "kl\u00fc\u010d"})
+
+    assert response is not None and response.status_code == 401

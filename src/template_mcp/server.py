@@ -11,6 +11,7 @@ from typing import Any
 
 import click
 import uvicorn
+from dotenv import load_dotenv
 from mcp.server.lowlevel import Server
 from mcp.server.sse import SseServerTransport
 from mcp.server.stdio import stdio_server
@@ -22,6 +23,7 @@ from starlette.routing import Mount, Route
 
 from template_mcp import tools
 from template_mcp.config import reset_request_credentials, set_request_credentials
+from template_mcp.errors import SERVICE_ERROR, ToolError
 from template_mcp.identity import caller_from_meta, reset_caller, set_caller
 
 SERVER_NAME = "Template MCP"
@@ -55,14 +57,28 @@ class CustomMCPServer:
         async def list_tools() -> list[Tool]:
             return tools_provider()
 
-        @self.app.call_tool()
+        # Arguments are checked by the tool itself, so that a wrong call is answered with a category
+        # (errors.py) and written to the audit log like every other call.
+        @self.app.call_tool(validate_input=False)
         async def call_tool(name: str, arguments: dict[str, Any] | None) -> list[TextContent]:
             caller = caller_from_meta(self.app.request_context.meta)
             token = set_caller(caller)
             started = time.monotonic()
             status = "error"
             try:
-                result = await tool_handler(name, arguments)
+                try:
+                    result = await tool_handler(name, arguments)
+                except ToolError as failure:
+                    # One text block with the category Neural Factory reads (errors.py).
+                    raise ToolFailed(failure.as_text()) from failure
+                except Exception as failure:
+                    # What a tool did not foresee stays in this server's log: an exception's own
+                    # text can name hosts, queries and credentials, and would reach the agent.
+                    logger.exception("Tool %s failed unexpectedly", name)
+                    unexpected = ToolError(
+                        SERVICE_ERROR, "The tool failed unexpectedly. The server's log has the detail."
+                    )
+                    raise ToolFailed(unexpected.as_text()) from failure
                 if _is_error_result(result):
                     # Handed back as content, a failure reads to an MCP client as the tool's answer.
                     raise ToolFailed(result[0].text)
@@ -164,7 +180,15 @@ class CustomMCPServer:
                 if auth_error:
                     return auth_error
 
-            token = set_request_credentials(_extract_forwarded_credentials(request.headers))
+            forwarded = _extract_forwarded_credentials(request.headers)
+            if forwarded and not _forwarded_values_accepted():
+                logger.warning(
+                    "Ignored forwarded values (%s): set MCP_SERVER_API_KEY, or MCP_ACCEPT_FORWARDED_VALUES=true "
+                    "when a gateway in front of this server authenticates every request",
+                    ", ".join(sorted(forwarded)),
+                )
+                forwarded = {}
+            token = set_request_credentials(forwarded)
             try:
                 return await call_next(request)
             finally:
@@ -202,11 +226,24 @@ def _validate_inbound_api_key(headers) -> PlainTextResponse | None:
         return None
 
     header_name = os.environ.get("MCP_AUTH_HEADER", "X-MCP-API-Key")
-    provided = headers.get(header_name, "")
-    if secrets.compare_digest(provided, expected_key) or secrets.compare_digest(provided, f"Bearer {expected_key}"):
+    provided = headers.get(header_name, "").encode()
+    accepted = (expected_key.encode(), f"Bearer {expected_key}".encode())
+    if any(secrets.compare_digest(provided, candidate) for candidate in accepted):
         return None
 
     return PlainTextResponse("Unauthorized MCP request\n", status_code=401)
+
+
+def _forwarded_values_accepted() -> bool:
+    """Whether ``X-NF-Credential-*`` headers may set this server's settings for a request.
+
+    A forwarded value can point a tool at another database or API, so it is taken only from a
+    caller this server has reason to trust: one that presented ``MCP_SERVER_API_KEY``, or any
+    caller when the operator states that a gateway in front authenticates every request.
+    """
+    if os.environ.get("MCP_SERVER_API_KEY", ""):
+        return True
+    return os.environ.get("MCP_ACCEPT_FORWARDED_VALUES", "").strip().lower() in ("1", "true", "yes")
 
 
 def _extract_forwarded_credentials(headers) -> dict[str, str]:
@@ -247,7 +284,7 @@ def _extract_forwarded_credentials(headers) -> dict[str, str]:
     "forwards the prefix instead of stripping it.",
 )
 @click.option("--debug", is_flag=True, help="Enable debug logging.")
-def main(transport: str, port: int, base_path: str, debug: bool) -> int:
+def main(transport: str, port: int, base_path: str, debug: bool) -> None:
     logging.basicConfig(level=logging.DEBUG if debug else logging.INFO)
     server = build_server()
     logger.info("Starting %s v%s with %s transport", SERVER_NAME, SERVER_VERSION, transport)
@@ -261,18 +298,29 @@ def main(transport: str, port: int, base_path: str, debug: bool) -> int:
                 normalized,
                 normalized,
             )
+            if not os.environ.get("MCP_SERVER_API_KEY", ""):
+                logger.warning(
+                    "MCP_SERVER_API_KEY is not set: every caller that reaches port %s is accepted. "
+                    "Set it unless the network or a gateway decides who reaches this server.",
+                    port,
+                )
             server.run_http(port=port, debug=debug, base_path=base_path)
         else:
             asyncio.run(server.run_stdio())
     except KeyboardInterrupt:
         logger.info("Server shutting down")
-        return 0
     except Exception:
         logger.exception("Server failed")
-        return 1
+        sys.exit(1)
 
-    return 0
+
+def run() -> None:
+    """The command: read ``.env`` from the working directory, then start. What the environment
+    already holds wins, so a container's own variables are never replaced by a file. The file is
+    read before the options are, since the port and the path prefix can come from it."""
+    load_dotenv(".env", override=False)
+    main()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run()

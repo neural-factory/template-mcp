@@ -1,419 +1,454 @@
-# Custom MCP Server Template
+# Custom MCP server template for Neural Factory
 
-This repository is a minimal template for building a custom MCP server that can be connected to Neural Factory.
+A small, complete MCP server to start from when you want agents in Neural Factory to work with a
+system of your own: an internal API, a database, or both.
 
-It includes:
+Clone it, give it a name, replace the two sample tools with yours, and deploy it. Everything
+Neural Factory expects of a custom MCP server is already in place and tested.
 
-- Streamable HTTP (`/mcp`), legacy SSE (`/sse`) and stdio MCP transports.
-- A public `/health` endpoint.
-- Optional API-key protection for Neural Factory -> MCP server traffic.
-- Optional credential forwarding from Neural Factory to the MCP server.
-- Docker packaging.
-- A root `cli.py` smoke test client and a `check-mcp.sh` curl-only smoke test.
-- One `sample_database_lookup` tool.
-- Focused tests for database query behavior and authentication plumbing.
+- Repository: <https://github.com/neural-factory/template-mcp>
+- The contract it implements: **Connections** > **Custom MCP servers** in the Neural Factory
+  documentation. That page says what Neural Factory sends and how it reads the answers; this
+  README says how to build to it.
+- Working with a coding agent? Point it at [`AGENTS.md`](AGENTS.md).
 
-## What You Usually Edit
+## Contents
 
-You usually only need to edit these files:
+1. [What you get](#what-you-get)
+2. [Start in five minutes](#start-in-five-minutes)
+3. [Build your tools](#build-your-tools)
+4. [Settings](#settings)
+5. [Who may call the server](#who-may-call-the-server)
+6. [Run and deploy](#run-and-deploy)
+7. [Connect it in Neural Factory](#connect-it-in-neural-factory)
+8. [What your server receives](#what-your-server-receives)
+9. [Before you go live](#before-you-go-live)
+10. [When something does not work](#when-something-does-not-work)
 
-- `src/template_mcp/client.py` — adapt database access for your database.
-- `src/template_mcp/tools.py` — rename or adjust the single tool schema if needed.
-- `src/template_mcp/config.py` — add database-specific settings if needed.
-- `.env.example` — document the runtime settings you require.
-- `pyproject.toml` — rename the package and CLI command.
-- `README.md` — replace these template instructions with your deployment notes.
+## What you get
 
-You can leave the reusable server/auth/Docker plumbing unchanged.
+| | |
+|---|---|
+| Two sample tools | `sample_database_lookup` reads rows from a database, `sample_api_lookup` reads a record from an HTTP API. Keep the one that fits and make it yours |
+| The check Neural Factory calls | `validate_credentials` tells Neural Factory whether the systems behind the server still accept its credentials |
+| Failures the agent understands | Every failure carries a category (`not_found`, `permission`, ...) that Neural Factory reads |
+| The person the agent works for | Read from each call, to return only that person's data and to write the audit log |
+| Transports | Streamable HTTP at `/mcp` (what Neural Factory uses), legacy SSE at `/sse`, stdio for local tools |
+| Protection | An optional key every request must carry, and a rule for which callers may forward settings |
+| Operations | `/health`, one audit line per tool call, a Dockerfile, a path prefix for gateways |
+| Ways to try it | `cli.py` calls the server as Neural Factory does; `check-mcp.sh` needs only `curl` |
+| Tests | A suite that runs without a database, an API or a network |
 
-## Included Tool
+The files, and how often you touch them:
 
-The template exposes one tool:
-
-```text
-sample_database_lookup
-```
-
-It reads `DATABASE_CONNECTION_STRING`, calls `fetch_sample_data()` in `client.py`, and returns rows as JSON or Markdown. Replace the query in `client.py` with your real database query.
-
-Keep one tool unless you have a clear second use case. Rename it to the business action it performs, for example `crm_lookup_customer` or `core_banking_get_accounts`.
-
-## Database Connection (SQL Server)
-
-This template connects to SQL Server (on-prem or Azure SQL) using SQLAlchemy's async engine with the `aioodbc` driver. `aioodbc` uses `pyodbc` underneath, so the host or Docker image must also have the **Microsoft ODBC Driver for SQL Server** installed. The provided `Dockerfile` installs `ODBC Driver 17`.
-
-Set `DATABASE_CONNECTION_STRING` to a SQLAlchemy URL:
-
-```text
-mssql+aioodbc://USER:PASSWORD@SERVER/DATABASE?driver=ODBC+Driver+17+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
-```
-
-Notes:
-
-- Match `driver=` to the version installed on the host (e.g. `ODBC Driver 17 for SQL Server`).
-- `Encrypt=yes` is recommended; `TrustServerCertificate=yes` is common on-prem when the server uses a self-signed certificate.
-- If the password contains special characters (`@ : / # %`), URL-encode it before putting it in the string.
-- The sample query (`SELECT 1`) will fail until the ODBC driver is installed and the connection string is valid.
-
-## Initialize A New Project
-
-Clone the template, then run the initializer **inside the clone**. It edits files in place and renames the `src/` package directory; it does not generate a new folder. Run it once, before you start implementing.
-
-```bash
-git clone <template-repo-url> crm-mcp
-cd crm-mcp
-python scripts/init_template.py \
-  --project-name crm-mcp \
-  --server-name "CRM MCP" \
-  --tool-name crm_lookup_customer
-```
-
-This updates package names, CLI names, docs, and the tool name in place. It is intentionally simpler than Cookiecutter: no extra dependency, no generated hidden state, and easy to review in git.
-
-Then implement the real logic in:
-
-```text
-src/<your_package>/client.py
-src/<your_package>/tools.py
-src/<your_package>/config.py
-```
-
-## Configuration
-
-Create `.env` from the template:
-
-```bash
-cp .env.example .env
-```
-
-Default variables:
-
-```text
-MCP_SERVER_API_KEY=
-MCP_AUTH_HEADER=X-MCP-API-Key
-DATABASE_CONNECTION_STRING=mssql+aioodbc://USER:PASSWORD@SERVER/DATABASE?driver=ODBC+Driver+17+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
-```
-
-## Transports
-
-The container serves two MCP transports on the same port:
-
-| Path | Transport | Use |
+| File | What it holds | You edit it |
 |---|---|---|
-| `/mcp` | Streamable HTTP, stateless, JSON responses | **Recommended.** Every call is a single `POST` with a complete JSON response. Works through API gateways and reverse proxies that buffer responses, enforce request timeouts, or load-balance across replicas. Nothing needs to stream and no session header needs forwarding. |
-| `/sse` (+ `/messages/`) | SSE (legacy) | Direct connections only. Requires a proxy that streams responses without buffering and routes `/messages/` POSTs to the same instance. Kept for existing deployments. |
+| `src/template_mcp/database.py` | The database sample: its tool and its query | When you front a database |
+| `src/template_mcp/http_api.py` | The API sample: its tool and its call | When you front an API |
+| `src/template_mcp/tools.py` | The list of the files above, and `validate_credentials` | When you add or remove one |
+| `src/template_mcp/config.py` | The settings the tools read | When a tool needs another setting |
+| `.env.example` | Every setting, explained | When you add a setting |
+| `tests/` | The tests of the above | With every tool |
+| `src/template_mcp/results.py` | Text, JSON and table results | Rarely |
+| `src/template_mcp/errors.py` | The failure categories | Rarely |
+| `src/template_mcp/identity.py` | The person a call is for | Rarely |
+| `src/template_mcp/server.py` | Transports, the key, forwarded values, the audit log | Rarely |
+| `Dockerfile`, `cli.py`, `check-mcp.sh` | Packaging and trying it out | Rarely |
 
-Both are protected by the same inbound authentication (see below). `GET /mcp` returns `405` on purpose: this
-server never initiates messages, so it offers no server-to-client stream.
+## Start in five minutes
 
-When publishing the server through an API gateway, expose `POST <prefix>/mcp` and `GET <prefix>/health`. The
-`/sse` and `/messages/` paths do not need to be published.
-
-### Serve Under A Path Prefix (Reverse Proxy / API Gateway)
-
-When a proxy routes a path prefix to the server **without stripping it** (the default for an OpenShift Route
-and for most API gateways), set `MCP_BASE_PATH` so the server serves that prefix itself:
-
-```bash
-docker run --rm --env-file .env -e MCP_BASE_PATH=/crm-mcp -p 8080:8080 template-mcp
-```
-
-The server then serves `/crm-mcp/mcp`, `/crm-mcp/health`, `/crm-mcp/sse` and `/crm-mcp/messages/`. The
-alternative is to strip the prefix at the proxy and leave `MCP_BASE_PATH` empty. Use one approach, never both.
-
-## Authentication Model
-
-There are two separate authentication layers.
-
-### Layer 1: Neural Factory To MCP Server
-
-If `MCP_SERVER_API_KEY` is empty, the MCP server accepts requests without an API key. This is common when private networking and firewall rules already protect the server, or when an API gateway in front of it validates an OAuth2 token before forwarding the request (the gateway then holds the credentials, not this server).
-
-Warning: when the API key is empty, any caller that can reach this server can also override `DATABASE_CONNECTION_STRING` through a forwarded `X-NF-Credential-*` header. If you forward credentials from Neural Factory, set `MCP_SERVER_API_KEY` as well.
-
-If `MCP_SERVER_API_KEY` is set, configure Neural Factory:
-
-```text
-Authentication Type: API Key
-Header Name: X-MCP-API-Key
-Prefix: leave empty
-API Key: <shared-access-key>
-```
-
-### Layer 2: MCP Server To Downstream Service
-
-Database credentials can be:
-
-- Stored on the MCP server in `.env`.
-- Stored in Neural Factory under **Values forwarded to the server** (Advanced, on the connection's sign-in step) and forwarded as `X-NF-Credential-*` headers. Only these values are forwarded: the key or token Neural Factory signs in with is sent as that sign-in alone.
-
-For example, a forwarded value named `DATABASE_CONNECTION_STRING` is forwarded as:
-
-```text
-X-NF-Credential-DATABASE-CONNECTION-STRING
-```
-
-The server prefers forwarded credentials for the current request and falls back to `.env`.
-
-## User Identity From Neural Factory
-
-When the connection in Neural Factory has **Send user email to server** enabled, every tool
-call carries the user the agent is acting for in the MCP request metadata (`_meta`):
-
-```json
-"_meta": {
-  "neuralfactory.ai/user_email": "ana.petrovic@bank.rs",
-  "neuralfactory.ai/user_id": "6f1c..."
-}
-```
-
-The server records it for the duration of the call (`identity.py`), and tool code reads it:
-
-```python
-from template_mcp.identity import current_caller
-
-email = current_caller().email   # None when the platform sent no caller
-```
-
-Use it to return only that user's data, always as a **bound parameter** of a fixed query,
-never formatted into SQL. The template's sample query binds it as `:user_email`:
-
-```python
-SAMPLE_QUERY = "SELECT account_no, balance FROM dbo.accounts WHERE owner_email = :user_email"
-rows = await client.fetch_sample_data(settings, user_email=current_caller().email)
-```
-
-A tool that must only answer per user should refuse the call when `current_caller().email`
-is `None`, with an error that tells the administrator to enable the switch on the connection.
-
-The value is asserted by Neural Factory. The server knows the platform authenticated itself
-(network, API key, or a gateway's OAuth token), not that the user did. It is right for
-scoping and audit; per-user authorization needs the bank's identity provider.
-
-Every tool call also writes one JSON line to the `template-mcp.audit` logger: tool, user
-email and id, arguments, status, duration. Route it to the client's log collection.
-
-Test locally the way the platform calls it:
+You need Python 3.12 or newer.
 
 ```bash
-python cli.py --url http://localhost:6510/mcp --user-email ana.petrovic@bank.rs
-```
+git clone https://github.com/neural-factory/template-mcp.git crm-mcp
+cd crm-mcp
+python3 scripts/init_template.py --project-name crm-mcp --server-name "CRM MCP"
 
-## Run As A Python Package
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env
+pytest -q                      # everything passes before you change anything
 ```
 
-Before you start the server, make sure your environment variables are set. The command below does not read `.env` automatically, so export it first:
+`init_template.py` gives the project, the Python package and the command your name, in every
+file including this one. Run it once, before anything else.
+
+Run it and call it:
 
 ```bash
-set -a && . ./.env && set +a
-PORT=6510 template-mcp --transport http
+cp .env.example .env           # fill in what your tools reach
+template-mcp --transport http  # reads .env, serves http://localhost:6510/mcp
 ```
+
+The server reads `.env` from the directory it is started in. A variable that is already set in
+the environment wins over the file. Write values in `.env` without quotes.
 
 In another terminal:
 
 ```bash
-python cli.py --url http://localhost:6510/mcp
+python cli.py                                    # lists the tools
+python cli.py --tool validate_credentials        # asks the systems behind the server
+python cli.py --tool sample_api_lookup --arguments '{"item_id": "42"}'
 ```
 
-### Run In The Background
+`cli.py` exits with 1 when a call fails, and prints the failure as Neural Factory receives it.
+With an empty `.env` the two calls fail with the category `configuration`, naming the setting
+that is missing: that is the server working as it should.
 
-Use `nohup` so the process keeps running after you close the terminal, and send the logs to a file:
+## Build your tools
+
+### 1. Keep the sample that fits
+
+| Your server fronts | Keep | Remove |
+|---|---|---|
+| An internal API | `http_api.py`, `sample_api_lookup` | The database sample |
+| A database | `database.py`, `sample_database_lookup` | The API sample |
+| Both | Everything | Nothing |
+
+Each sample is one file with its tool, the query or call behind it, and its check, plus one file
+of tests.
+
+To remove the **database** sample:
+
+1. Delete `src/template_mcp/database.py` and `tests/test_database.py`.
+2. In `tools.py`, take `database` out of the import and out of `SOURCES`.
+3. In `config.py`, delete the `database_connection_string` field and its line in `load_settings`.
+4. In `.env.example`, delete `DATABASE_CONNECTION_STRING` and its comment.
+5. In `pyproject.toml`, delete `sqlalchemy` and `aioodbc`. In the `Dockerfile`, delete the `RUN`
+   block that installs the ODBC driver.
+
+To remove the **API** sample:
+
+1. Delete `src/template_mcp/http_api.py` and `tests/test_http_api.py`.
+2. In `tools.py`, take `http_api` out of the import and out of `SOURCES`.
+3. In `config.py`, delete the `api_base_url` and `api_token` fields and their lines in
+   `load_settings`.
+4. In `.env.example`, delete `API_BASE_URL`, `API_TOKEN` and their comment. Leave `httpx` in
+   `pyproject.toml`: the tests use it.
+
+Run `pytest -q` and `ruff check .` afterwards: both pass.
+
+For a second system, copy the file of the closest sample, give it its own `TOOLS`, `HANDLERS`
+and `check`, and add it to `SOURCES`.
+
+### 2. Write the tool for an agent
+
+Rename the sample to the action it performs, such as `crm_find_customer` or `hr_list_absences`.
+Neural Factory hands the agent the tool's name, description and parameters, and its text result,
+and nothing else.
+
+- **Name**: short, unique, 64 characters at most. A prefix for your system keeps tools apart when
+  an agent has several connections.
+- **Description**: what the tool returns and when to use it. It is all the agent has to decide.
+- **Parameters**: flat. The agent is given each top-level parameter with its type, description,
+  default and whether it is required. Nested objects and lists of allowed values are not passed
+  on, so name the allowed values in the description.
+- **Result**: text. JSON for records, a Markdown table for rows a person will read. A text over
+  24,000 characters is saved as a file and the agent reads only its beginning and end: return
+  pages or summaries. The sample returns at most `MAX_ROWS` rows and says when there were more.
+- **One tool, one action.** A few precise tools serve an agent better than one that does
+  everything through a `mode` parameter.
+
+A tool is three things in its file: its `Tool` in `TOOLS`, its function, and its name in
+`HANDLERS`. The function receives the settings and the arguments, checks the arguments itself,
+and returns `text(...)` or `as_json(...)` from `results.py`.
+
+- **A database**: fixed SQL with bound parameters (`:name`). Never accept SQL from a tool
+  argument and never format a value into a query. Put the row limit in the SQL (`TOP`, `LIMIT`).
+  Give the database account read access to exactly what the tools return.
+- **An API**: a fixed path. A value that becomes part of the address is checked first, as
+  `sample_api_lookup` checks `item_id`. Never let an argument choose the host.
+
+### 3. Report failures by category
+
+A tool that cannot do its work raises `ToolError` (`errors.py`):
+
+```python
+from template_mcp.errors import NOT_FOUND, ToolError
+
+raise ToolError(NOT_FOUND, "No booking with id 4411.")
+```
+
+The server answers the call as failed (the MCP result carries `isError`) with one text block:
+
+```json
+{ "error": { "category": "not_found", "message": "No booking with id 4411.", "code": null } }
+```
+
+The agent is told what kind of failure it was, and the step shows as failed in the run's trace.
+
+| Category | Use it when |
+|---|---|
+| `invalid_input` | The call was wrong: a missing or malformed argument |
+| `not_found` | What was asked for doesn't exist |
+| `permission` | The caller is known but may not do this |
+| `service_error` | Anything else: the database or the API failed or timed out |
+| `configuration` | The server lacks something it needs, such as an address or a token of its own |
+| `authentication` | The credential Neural Factory presented **to this server** is refused |
+
+- Use `authentication` only for a refused credential of the connection. Neural Factory takes it
+  as the end of that account: nothing runs through the connection again until an Admin corrects
+  it. When the API behind your server refuses the server's own token, that is `configuration`.
+- Write the message for the agent and the person behind it. Keep secrets, connection strings,
+  host names and a driver's or an API's own error text out of it.
+- Never return an empty result for a request that could not be carried out.
+- An exception a tool did not foresee is answered as `service_error` with a fixed text; its own
+  text goes to the server's log only.
+
+### 4. Answer for the right person
+
+When the connection has **Send user email to server** on, each tool call names the person the
+agent works for. Tool code reads it:
+
+```python
+from template_mcp.identity import current_caller, require_caller_email
+
+email = current_caller().email  # None when Neural Factory sent nobody
+email = require_caller_email()  # refuses the call when there is nobody
+```
+
+- Use `require_caller_email()` in a tool that must return only that person's data. Such a tool
+  never falls back to everyone's data.
+- Pass the email as a bound parameter of the query, or the way your API expects it.
+- Neural Factory states the value on the person's behalf. Your server knows that Neural Factory
+  signed in, and nothing proves to it that the person did. It is right for filtering and for the
+  audit log. Where your system must check the person itself, connect through a gateway with
+  **OAuth sign-in**: each person then signs in at your identity provider and the gateway receives
+  that person's own token.
+
+### 5. Tools that change something
+
+- A call can arrive twice when a connection breaks mid-call. Make the tool safe to receive
+  twice: check before you insert, or take an id from the caller and refuse a repeat.
+- Name it for what it does (`booking_cancel`, not `booking_tool`). An Admin can set a tool to
+  **Ask**, so that a person approves each call, or **Deny**.
+- Set its `annotations` honestly: `readOnlyHint` false, `destructiveHint` true when it deletes.
+
+### 6. Keep `validate_credentials` true
+
+Neural Factory calls `validate_credentials` on **Test Connection**, on **Refresh Tools** and about
+once an hour, and never offers it to agents. It must fail exactly when the systems behind the
+server no longer accept its credentials. It asks the `check()` of every file in `SOURCES`. Keep
+each check to one cheap call that fails without valid credentials: `database.check()` runs
+`SELECT 1`, and `http_api.check()` asks `CHECK_PATH`, which you set to an address of your API
+that answers `2xx` only with a valid token.
+
+### 7. Test it
+
+Every tool has tests of what it returns and of each failure, without a real database or API:
+`tests/test_database.py` fakes the database engine and `tests/test_http_api.py` answers the API's
+calls. Copy the closest test when you add a tool.
 
 ```bash
-set -a && . ./.env && set +a
-nohup env PORT=6510 template-mcp --transport http > mcp.log 2>&1 &
+pytest -q
+ruff check . && ruff format --check .
 ```
 
-Stop it later with `pkill -f template-mcp` (or `kill <pid>`).
+## Settings
 
-## Run With Docker
+The server reads its settings from the environment. `.env.example` explains each.
+
+| Setting | What it is |
+|---|---|
+| `DATABASE_CONNECTION_STRING` | The database, as a SQLAlchemy URL |
+| `API_BASE_URL`, `API_TOKEN` | The internal API and the token this server presents to it |
+| `MCP_SERVER_API_KEY`, `MCP_AUTH_HEADER` | The key every request must carry, and its header (`X-MCP-API-Key`) |
+| `MCP_ACCEPT_FORWARDED_VALUES` | `true` to take forwarded values without a key, behind a gateway that authenticates every request |
+| `PORT` | The port of the HTTP transport. 8080 when unset; `.env.example` sets 6510, which the examples here use |
+| `MCP_BASE_PATH` | A path prefix to serve under, such as `/crm-mcp` |
+
+To add a setting, add a field to `AppSettings` in `config.py` and a line to `load_settings`, and
+explain it in `.env.example`.
+
+**The database.** The template targets SQL Server, on-premises or Azure SQL, through SQLAlchemy's
+async engine and `aioodbc`. The host or the image needs the Microsoft ODBC Driver for SQL Server;
+the `Dockerfile` installs version 17.
+
+```text
+mssql+aioodbc://USER:PASSWORD@SERVER/DATABASE?driver=ODBC+Driver+17+for+SQL+Server&Encrypt=yes
+```
+
+- `driver=` must match the installed driver.
+- Add `TrustServerCertificate=yes` only for a server with a certificate of its own that the host
+  does not trust.
+- URL-encode a password that contains `@ : / # %`.
+- For another database, replace `aioodbc` in `pyproject.toml` with the async driver SQLAlchemy
+  uses for it, and remove the ODBC block from the `Dockerfile`.
+
+**Forwarded values.** A setting can also live in Neural Factory, on the connection, under
+**Values forwarded to the server**. Neural Factory sends each one with every request in a header
+named `X-NF-Credential-` followed by the key, with every character that is not a letter or a
+digit written as a hyphen: `DATABASE_CONNECTION_STRING` arrives as
+`X-NF-Credential-DATABASE-CONNECTION-STRING`. A forwarded value replaces the environment's for
+that request. Keep a setting in one place: on the server when it never changes, in Neural Factory
+when the people who manage the connection should manage it.
+
+An address and its credential travel together: when a request forwards `API_BASE_URL`, the token
+is taken from that request too, never from the server's environment. Otherwise whoever sets the
+address would be sent the server's own token. Keep that rule in `load_settings` for every address
+you add.
+
+## Who may call the server
+
+Two sign-ins are involved, and they are separate.
+
+**Neural Factory to your server.** Choose one:
+
+| How | On the server | In Neural Factory |
+|---|---|---|
+| A key | `MCP_SERVER_API_KEY` | **API Key**, **Header Name** `X-MCP-API-Key`, the key as **API Key** |
+| A gateway in front that validates a token | Nothing; the gateway holds the credentials | **OAuth2 Client Credentials** (one account for everyone) or **OAuth sign-in** (each person signs in) |
+| The network alone | Nothing | **None** |
+
+The server accepts the key with or without a `Bearer ` prefix, since Neural Factory always sends
+one. `/health` is open in every case.
+
+**Your server to the system behind it.** `DATABASE_CONNECTION_STRING`, `API_TOKEN` and the like:
+the server's own credentials, from its environment or forwarded from the connection.
+
+**Forwarded values are taken only from a caller you trust.** A forwarded value can point a tool
+at another database or API, so the server takes them only from a request that carried
+`MCP_SERVER_API_KEY`. Without a key they are ignored, with a warning in the log, unless you set
+`MCP_ACCEPT_FORWARDED_VALUES=true`. Do that only behind a gateway that authenticates every
+request and is the only way to reach the server.
+
+## Run and deploy
+
+### As a Python package
+
+```bash
+template-mcp --transport http
+```
+
+It reads `.env` from the directory it is started in and exits with 1 when it cannot start. To
+keep it running after you close the terminal:
+
+```bash
+nohup template-mcp --transport http > mcp.log 2>&1 &
+```
+
+### With Docker
 
 ```bash
 docker build -t template-mcp .
-docker run --rm --env-file .env -e PORT=6510 -p 6510:6510 template-mcp
+docker run -d --name template-mcp --restart unless-stopped \
+  --env-file .env -p 6510:6510 template-mcp
+docker logs -f template-mcp
 ```
 
-### Build Behind A Corporate Proxy
+`--env-file` passes every line as it is written, so values in `.env` carry no quotes.
 
-On locked-down servers the Docker build cannot reach the internet directly and must go through a proxy. If a plain `docker build` fails at `pip install` with `Temporary failure in name resolution` or `Cannot connect to proxy`, pass your proxy settings as build arguments.
-
-First confirm your proxy variables are set in the shell:
-
-```bash
-env | grep -i proxy
-```
-
-Then build, forwarding the proxy to the build (this exact command is what we used in production):
+Behind a corporate proxy, when the build cannot reach the internet, pass the proxy on:
 
 ```bash
 DOCKER_BUILDKIT=0 docker build --network=host \
-  --build-arg http_proxy="$http_proxy" \
-  --build-arg https_proxy="$https_proxy" \
-  --build-arg HTTP_PROXY="$HTTP_PROXY" \
-  --build-arg HTTPS_PROXY="$HTTPS_PROXY" \
-  --build-arg no_proxy="$no_proxy" \
-  --build-arg NO_PROXY="$NO_PROXY" \
+  --build-arg http_proxy="$http_proxy" --build-arg https_proxy="$https_proxy" \
+  --build-arg HTTP_PROXY="$HTTP_PROXY" --build-arg HTTPS_PROXY="$HTTPS_PROXY" \
+  --build-arg no_proxy="$no_proxy" --build-arg NO_PROXY="$NO_PROXY" \
   -t template-mcp .
 ```
 
-Notes:
+`DOCKER_BUILDKIT=0` makes the build use the DNS of the Docker daemon, and `--network=host` lets
+it reach an internal proxy. The proxy settings do not end up in the image.
 
-- `DOCKER_BUILDKIT=0` uses the legacy builder, which honors the Docker daemon DNS (`/etc/docker/daemon.json`). The default BuildKit builder ignores it.
-- `--network=host` lets the build resolve and reach the internal proxy.
-- The proxy build args are not baked into the final image.
-- If the build still cannot resolve the proxy hostname, use the proxy IP instead. Resolve it once with `getent hosts <proxy-host>` and pass `--build-arg https_proxy=http://<PROXY_IP>:<PORT>` (and `http_proxy`).
-
-### Run In The Background
-
-Use `-d` (detached) and a restart policy so the container survives reboots:
+While you develop, mount your code over the installed package and restart the container to apply
+a change, without rebuilding:
 
 ```bash
-docker run -d --name template-mcp --restart unless-stopped \
-  --env-file .env -e PORT=6510 -p 6510:6510 template-mcp
-```
-
-View logs with `docker logs -f template-mcp` and stop it with `docker stop template-mcp`.
-
-Check health:
-
-```bash
-curl -v http://localhost:6510/health
-```
-
-### Develop Without Rebuilding (Mount Your Code)
-
-While iterating on your query or tool logic, you do not need to rebuild the image every time. Bind-mount your local source over the installed package inside the container, then just restart the container to apply changes.
-
-The package is installed at `/usr/local/lib/python3.12/site-packages/<your_package>` (the path uses `python3.12` because the base image is `python:3.12-slim`). Mount your local `src/<your_package>` over it. For this template the package is `template_mcp`:
-
-```bash
-docker run -d --name template-mcp \
-  --env-file .env -e PORT=6510 -p 6510:6510 \
+docker run -d --name template-mcp --env-file .env -p 6510:6510 \
   -v "$(pwd)/src/template_mcp:/usr/local/lib/python3.12/site-packages/template_mcp" \
   template-mcp
-```
-
-Edit, then apply and re-test:
-
-```bash
-# 1. Edit src/template_mcp/client.py (e.g. change the query) on the host
-# 2. Restart to reload the Python process (the server does not hot-reload)
 docker restart template-mcp
-# 3. Re-test
-python cli.py --url http://localhost:6510/mcp
 ```
 
-Notes:
+Build the image again for the version you hand over.
 
-- Mount the package directory, not `src/`: the left side is `src/<your_package>` and the right side ends in `/<your_package>`.
-- After renaming the project with `init_template.py`, substitute your package name on both sides of the `-v` mount.
-- This is a development convenience. For the final handover, rebuild the image so the code is baked in and there is no host dependency.
+### Behind an API gateway or a reverse proxy
 
-## Test With The CLI
+- Publish `POST <prefix>/mcp` and `GET <prefix>/health`. `/sse` and `/messages/` are needed only
+  for the legacy transport.
+- `/mcp` answers every request with one complete JSON body and keeps no session, so it works
+  through a gateway that buffers answers, enforces timeouts or spreads requests over replicas.
+  `GET /mcp` answers `405` on purpose: the server never starts a message of its own.
+- When the gateway passes the prefix on instead of removing it, set `MCP_BASE_PATH=/crm-mcp`; the
+  server then serves `/crm-mcp/mcp`. Remove the prefix at the gateway or set the variable, never
+  both.
+- Let through the `Authorization` header or your key's header, and `X-NF-Credential-*` when you
+  forward values.
+- Leave room in rate limits for the requests listed under
+  [What your server receives](#what-your-server-receives).
 
-The repo ships a `cli.py` smoke-test client. Use it to verify the server end to end **before** connecting Neural Factory. The recommended order is: deploy with the default sample query, confirm the tool works, then change the query in `client.py` to the real one.
-
-After the server is running (package or Docker), call the tool:
+Check a deployment from where Neural Factory runs:
 
 ```bash
-# List discovered tools and call the default tool with JSON output
-python cli.py --url http://localhost:6510/mcp
-
-# Target a remote host/port
-python cli.py --url http://<vm-ip-or-hostname>:6510/mcp
-
-# Through an OAuth-protected API gateway route
-python cli.py --url https://<gateway>/<prefix>/mcp --bearer <oauth-access-token>
-
-# Call a specific tool and choose the output format
-python cli.py --url http://localhost:6510/mcp \
-  --tool sample_database_lookup \
-  --arguments '{"response_format": "json"}'
+./check-mcp.sh https://gateway.example.com/crm-mcp               # needs only curl
+MCP_BEARER=<token> ./check-mcp.sh https://gateway.example.com/crm-mcp
+MCP_KEY=<key> ./check-mcp.sh https://gateway.example.com/crm-mcp  # MCP_KEY_HEADER for another header
+python cli.py --url https://gateway.example.com/crm-mcp/mcp --bearer <token> --tool validate_credentials
 ```
 
-`check-mcp.sh` does the protocol handshake with plain `curl`, useful on hosts without Python packages:
+## Connect it in Neural Factory
 
-```bash
-./check-mcp.sh http://<vm-ip-or-hostname>:6510
-MCP_BEARER=<oauth-access-token> ./check-mcp.sh https://<gateway>/<prefix>
-./check-mcp.sh --sse http://<vm-ip-or-hostname>:6510          # legacy SSE transport
-```
+An Admin opens **Connections** > **Add connection** > **Custom MCP Server**:
 
-The CLI needs the `mcp` package available. If you are testing from a separate shell, install it first (`pip install -e ".[dev]"` in this repo, or `pip install mcp`).
-
-What to expect:
-
-- A successful run prints `Discovered tools: sample_database_lookup` followed by the query result.
-- With the default `SELECT 1` query you should see a single row (`sample_value = 1`). That confirms the server, auth, and database connection all work.
-- Once that passes, edit `SAMPLE_QUERY` in `src/template_mcp/client.py` to your real query and re-run the CLI to verify the real data.
-
-## Connect From Neural Factory
-
-Create a custom MCP connection:
-
-```text
-Transport: Streamable HTTP
-URL: http://<vm-ip-or-hostname>:6510/mcp   (or the gateway route: https://<gateway>/<prefix>/mcp)
-Authentication: None, API Key when MCP_SERVER_API_KEY is set, or OAuth2 client credentials when an
-                API gateway in front of the server issues and validates tokens
-```
-
-In Neural Factory this is **Connections** > **Add connection** > **Custom MCP Server**, in four steps:
-
-1. **Address**: the name, the transport and the URL above.
-2. **Sign-in and identity**: under **Whose account** choose **One shared account** for a server the
-   platform signs in to as itself (no key, one API key, or the gateway's OAuth2 client credentials),
-   then the **Authentication Type**. **Send user email to server** and **Values forwarded to the
-   server** (Advanced) are on the same step.
-3. **Review tools**: the tools the server listed, each set to Allow, Ask or Deny.
+1. **Address**: a name, the transport **Streamable HTTP**, and the URL ending in `/mcp`.
+2. **Sign-in and identity**: under **Whose account**, **One shared account** for a server
+   Neural Factory signs in to as itself, with the **Authentication Type** from the table above.
+   Choose **Each person's own account** with **OAuth sign-in** when your gateway must know who is
+   calling. **Send user email to server** and **Values forwarded to the server** are on this step.
+3. **Review tools**: the tools the server listed, each set to **Allow**, **Ask** or **Deny**.
 4. **Access**: who may use the connection.
 
+**Test Connection** lists your tools and calls `validate_credentials`.
+
 A server on your own network must be on the deployment's list of allowed hosts
-(`CONNECTIONS_MCP_ALLOWLIST`, set by whoever operates Neural Factory); otherwise only public
-`https` addresses are accepted.
+(`CONNECTIONS_MCP_ALLOWLIST`, set by whoever operates Neural Factory). Otherwise only public
+`https` addresses are accepted. Neural Factory connects over HTTP only: a stdio server cannot be
+added as a connection.
 
-When the server or the gateway answers `401`, Neural Factory treats the connection's account as
-refused: the agent's run stops with a notice naming the connection, and nothing runs through it
-again until an Admin enters credentials the server accepts.
+## What your server receives
 
-The legacy SSE transport remains available at `/sse` for direct connections that predate `/mcp`.
+| When | What |
+|---|---|
+| An agent uses a tool | `initialize`, then `tools/call`. With **Send user email to server** on, the call's `_meta` carries `neuralfactory.ai/user_email` and `neuralfactory.ai/user_id` |
+| Before each new connection | One plain `initialize`, to learn whether the sign-in is accepted |
+| **Test Connection** and **Refresh Tools** | `tools/list` and `validate_credentials` |
+| About once an hour, for a connection that runs as a shared account with a sign-in | The same. Every five minutes while the server refuses the sign-in. A connection with authentication **None** is not checked |
+| Before a call on a connection idle for two minutes | A `ping` |
 
-Enable **Send user email to server** on the connection when your tools need to know which user is asking (see User Identity From Neural Factory).
+- Neural Factory waits ten seconds for the first answer and thirty seconds to open a connection,
+  and runs up to eight calls at a time on one connection.
+- An answer of `401` to the sign-in marks the connection's account as refused: runs that use it
+  stop with a notice naming the connection, until the server accepts a sign-in again.
+- Every tool call writes one JSON line to the `template-mcp.audit` logger: the tool, the person,
+  the arguments, whether it succeeded and how long it took. Send it where you collect audit logs,
+  and leave an argument out of it in `server.py` if it can hold what must not be logged.
 
-If the database connection string should be managed in Neural Factory, add `DATABASE_CONNECTION_STRING` under **Values forwarded to the server**. Otherwise store it in the MCP server `.env`.
+## Before you go live
 
-## Tool Failures
+- [ ] The sample tools are renamed or removed, and every tool has a description written for an agent.
+- [ ] Parameters are flat, and a value that reaches a query is bound, one that reaches an address is checked.
+- [ ] Every failure raises `ToolError` with the right category; `authentication` is used only for a refused credential of the connection.
+- [ ] No result or message carries a secret, a connection string or a system's own error text.
+- [ ] A tool that answers per person uses `require_caller_email()`.
+- [ ] A tool that changes something is safe to receive twice and named for what it does.
+- [ ] `validate_credentials` asks what your tools depend on, with one cheap call each.
+- [ ] `pytest -q` and `ruff check .` pass, without real credentials.
+- [ ] `.env` is not in git, and the database or API account has only the rights the tools need.
+- [ ] `MCP_SERVER_API_KEY` is set, or a gateway authenticates every request and is the only way to reach the server. Without a key the server accepts every caller that reaches its port, and says so in its log at startup.
+- [ ] `check-mcp.sh` and `cli.py --tool validate_credentials` pass from where Neural Factory runs, through the gateway if there is one.
+- [ ] **Test Connection** in Neural Factory lists your tools.
 
-A tool that cannot do its work returns a text that starts with `Error:`. The server reports such
-a call to Neural Factory as failed (the MCP result carries `isError`), with that text. The agent is
-then told the call failed, and the step shows as failed in the run's trace, instead of the text
-being read as the tool's answer. Keep the `Error:` prefix on every failure a tool returns, and never
-return an empty result for a request that could not be carried out.
+## When something does not work
 
-## Tests
-
-```bash
-pip install -e ".[dev]"
-pytest tests -q
-ruff check .
-```
-
-## Delivery Checklist
-
-Before you go live with your custom MCP server, confirm that:
-
-- You renamed `sample_database_lookup` to a service-specific tool name.
-- You documented and tested `DATABASE_CONNECTION_STRING`.
-- Your `.env` is ignored by git.
-- `/health` is reachable from the Neural Factory environment.
-- `python cli.py --url http://<host>:<port>/mcp` succeeds from the Neural Factory environment (through the gateway if one is used).
-- Your mocked tests pass without real credentials.
-- Your tool responses do not expose secrets or raw internal errors.
-- Per-user tools read `current_caller().email`, bind it as a query parameter, and refuse the call when it is missing.
-
+| What you see | Likely cause |
+|---|---|
+| `check-mcp.sh`: health is `404` | The prefix. `MCP_BASE_PATH` must match what the gateway passes on |
+| health is `401` | The gateway wants a token on every path: set `MCP_BEARER` |
+| health is `503` or no answer | The gateway or a firewall does not reach the server |
+| `initialize` is `401` | The key or token is not accepted. With a key, the header name must be `MCP_AUTH_HEADER` |
+| A tool fails with `configuration` | A setting is missing, or the API refused the server's own token |
+| A forwarded value has no effect | The server ignored it: see the warning in its log and [Who may call the server](#who-may-call-the-server) |
+| `sample_database_lookup` fails with `service_error` | The connection string, the ODBC driver's name, or the account's rights. The driver's own message is in the server's log |
+| Neural Factory refuses the address | The host is not on the deployment's allowed list, or the address is not `https` |
+| The connection shows **Error** | The server answered `401`, or `validate_credentials` failed. Correct it, then **Test Connection** |
+| A tool has no parameters in Neural Factory | They are nested. Make them top-level |

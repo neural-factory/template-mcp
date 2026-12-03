@@ -1,80 +1,93 @@
-import json
+"""What the server offers as a whole: every tool of every source, and the check Neural Factory
+calls. The tools themselves are tested beside their source."""
 
 import pytest
+from mcp.types import Tool
 
-from template_mcp import client, tools
+from template_mcp import tools
 from template_mcp.config import AppSettings
-
-TEST_SETTINGS = AppSettings(database_connection_string="driver://database")
-
-
-@pytest.mark.asyncio
-async def test_01_tool_is_discoverable():
-    names = [tool.name for tool in tools.get_tools()]
-
-    assert names == ["sample_database_lookup"]
+from template_mcp.errors import ToolError
+from template_mcp.results import text
 
 
-@pytest.mark.asyncio
-async def test_02_sample_database_lookup_returns_markdown(monkeypatch):
-    async def fake_fetch_sample_data(_settings, user_email=None):
-        return [{"sample_value": 1}]
+class Source:
+    """A stand-in for a module of ``tools.SOURCES``: one tool, and a check that answers as told."""
 
-    monkeypatch.setattr(client, "fetch_sample_data", fake_fetch_sample_data)
+    def __init__(self, name, check):
+        self.TOOLS = [Tool(name=f"{name}_read", description="Reads.", inputSchema={"type": "object"})]
+        self.HANDLERS = {f"{name}_read": self._read}
+        self._check = check
+        self.name = name
 
-    result = await tools.handle_tool(
-        "sample_database_lookup",
-        {},
-        settings_provider=lambda: TEST_SETTINGS,
-    )
+    async def _read(self, settings, arguments):
+        return text(f"{self.name}:{arguments}")
 
-    assert len(result) == 1
-    assert "| sample_value |" in result[0].text
-    assert "| 1 |" in result[0].text
-
-
-@pytest.mark.asyncio
-async def test_03_sample_database_lookup_returns_json(monkeypatch):
-    async def fake_fetch_sample_data(_settings, user_email=None):
-        return [{"sample_value": 1}]
-
-    monkeypatch.setattr(client, "fetch_sample_data", fake_fetch_sample_data)
-
-    result = await tools.handle_tool(
-        "sample_database_lookup",
-        {"response_format": "json"},
-        settings_provider=lambda: TEST_SETTINGS,
-    )
-
-    assert json.loads(result[0].text) == {
-        "count": 1,
-        "items": [{"sample_value": 1}],
-    }
+    async def check(self, settings):
+        if isinstance(self._check, Exception):
+            raise self._check
+        return self._check
 
 
-@pytest.mark.asyncio
-async def test_04_unknown_tool_returns_helpful_error():
-    result = await tools.handle_tool("missing_tool", {}, settings_provider=lambda: TEST_SETTINGS)
-
-    assert "Available tool is sample_database_lookup" in result[0].text
+def _sources(monkeypatch, *sources):
+    monkeypatch.setattr(tools, "SOURCES", list(sources))
 
 
-@pytest.mark.asyncio
-async def test_90_sample_database_lookup_passes_the_caller_email(monkeypatch):
-    from template_mcp.identity import Caller, reset_caller, set_caller
+async def _call(name, arguments=None):
+    return await tools.handle_tool(name, arguments, settings_provider=AppSettings)
 
-    seen = {}
 
-    async def fake_fetch_sample_data(_settings, user_email=None):
-        seen["user_email"] = user_email
-        return [{"sample_value": 1, "requested_by": user_email}]
+def test_01_the_template_offers_its_tools_with_descriptions_and_flat_parameters():
+    offered = tools.get_tools()
 
-    monkeypatch.setattr(client, "fetch_sample_data", fake_fetch_sample_data)
+    assert offered[-1].name == "validate_credentials"
+    assert len({tool.name for tool in offered}) == len(offered) > 1
+    for tool in offered:
+        assert tool.description and len(tool.name) <= 64
+        for parameter in tool.inputSchema["properties"].values():
+            assert parameter["type"] in {"string", "integer", "number", "boolean"} and parameter["description"]
 
-    token = set_caller(Caller(email="ana@bank.test", user_id="u-1"))
-    try:
-        await tools.handle_tool("sample_database_lookup", {}, settings_provider=lambda: TEST_SETTINGS)
-    finally:
-        reset_caller(token)
 
-    assert seen["user_email"] == "ana@bank.test"
+def test_02_every_tool_of_every_source_has_its_function():
+    for source in tools.SOURCES:
+        assert {tool.name for tool in source.TOOLS} == set(source.HANDLERS)
+
+
+async def test_03_a_call_reaches_the_source_that_offers_the_tool(monkeypatch):
+    _sources(monkeypatch, Source("crm", "the CRM"), Source("hr", "the HR system"))
+
+    assert (await _call("hr_read", {"id": "7"}))[0].text == "hr:{'id': '7'}"
+    assert (await _call("crm_read"))[0].text == "crm:{}"
+
+
+async def test_04_an_unknown_tool_is_invalid_input_and_names_what_is_offered(monkeypatch):
+    _sources(monkeypatch, Source("crm", "the CRM"))
+
+    with pytest.raises(ToolError) as failure:
+        await _call("missing_tool")
+
+    assert failure.value.category == "invalid_input"
+    assert "crm_read" in failure.value.message and "validate_credentials" not in failure.value.message
+
+
+async def test_05_validate_credentials_names_every_system_that_accepted(monkeypatch):
+    _sources(monkeypatch, Source("crm", "the CRM"), Source("unused", None), Source("hr", "the HR system"))
+
+    assert (await _call("validate_credentials"))[0].text == "Accepted by the CRM and the HR system."
+
+
+async def test_06_validate_credentials_fails_when_a_system_refuses(monkeypatch):
+    _sources(monkeypatch, Source("crm", "the CRM"), Source("hr", ToolError("service_error", "The HR system is down.")))
+
+    with pytest.raises(ToolError) as failure:
+        await _call("validate_credentials")
+
+    assert failure.value.category == "service_error"
+
+
+async def test_07_validate_credentials_fails_when_nothing_is_configured(monkeypatch):
+    _sources(monkeypatch, Source("crm", None))
+
+    with pytest.raises(ToolError) as failure:
+        await _call("validate_credentials")
+
+    assert failure.value.category == "configuration"

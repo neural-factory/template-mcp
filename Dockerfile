@@ -31,6 +31,4 @@ EXPOSE 8080
 
 CMD ["template-mcp", "--transport", "http"]
 
-# Serve under a path prefix by setting MCP_BASE_PATH (e.g. /crm-mcp) when a
-# reverse proxy or API gateway forwards the prefix instead of stripping it.
 

@@ -4,6 +4,8 @@
 #   ./check-mcp.sh https://host/prefix                    # streamable HTTP at <base>/mcp
 #   MCP_BEARER=<token> ./check-mcp.sh https://host/prefix  # through an OAuth-protected gateway
 #   MCP_KEY=<key> ./check-mcp.sh https://host/prefix       # server-side MCP_SERVER_API_KEY
+#   MCP_KEY_HEADER=<name>                                  # its header, when MCP_AUTH_HEADER is not the default
+#   MCP_INSECURE=1                                         # accept a certificate curl does not trust (testing only)
 #   ./check-mcp.sh --sse http://host:8080                                 # legacy SSE transport
 #
 # Pass the base URL WITHOUT the trailing /mcp or /sse.
@@ -15,7 +17,8 @@ BASE="${1:?usage: $0 [--sse] <base-url>   e.g. https://host/prefix}"
 BASE="${BASE%/}"; BASE="${BASE%/sse}"; BASE="${BASE%/mcp}"
 
 AUTH=()
-[ -n "${MCP_KEY:-}" ] && AUTH+=(-H "X-MCP-API-Key: $MCP_KEY")
+[ -n "${MCP_INSECURE:-}" ] && AUTH+=(-k)
+[ -n "${MCP_KEY:-}" ] && AUTH+=(-H "${MCP_KEY_HEADER:-X-MCP-API-Key}: $MCP_KEY")
 [ -n "${MCP_BEARER:-}" ] && AUTH+=(-H "Authorization: Bearer $MCP_BEARER")
 
 INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
@@ -37,19 +40,19 @@ echo "Testing: $BASE ($MODE)"
 echo
 
 echo "[1/3] health"
-CODE=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "${AUTH[@]}" "$BASE/health")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${AUTH[@]}" "$BASE/health")
 echo "      HTTP $CODE"
 if [ "$CODE" != "200" ]; then
   echo "      FAIL - server not reachable at this path."
   echo "      401 => the route requires a token; set MCP_BEARER (gateway OAuth) or MCP_KEY."
-  echo "      404 => wrong prefix (check MCP_BASE_PATH matches the Route)."
-  echo "      503/000 => Route not reaching the pod, or firewall."
+  echo "      404 => wrong prefix (MCP_BASE_PATH must match what the gateway passes on)."
+  echo "      503/000 => the gateway or a firewall does not reach the server, or the certificate is not trusted."
   exit 1
 fi
 
 if [ "$MODE" = "http" ]; then
   post() {
-    curl -sk --max-time 30 "${AUTH[@]}" -X POST "$BASE/mcp" \
+    curl -s --max-time 30 "${AUTH[@]}" -X POST "$BASE/mcp" \
       -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
       -w '\n%{http_code}' -d "$1"
   }
@@ -85,7 +88,7 @@ STREAM=$(mktemp)
 trap 'rm -f "$STREAM"' EXIT
 
 echo "[2/3] SSE handshake"
-curl -sk -N "${AUTH[@]}" -H 'Accept: text/event-stream' --max-time 15 "$BASE/sse" > "$STREAM" &
+curl -s -N "${AUTH[@]}" -H 'Accept: text/event-stream' --max-time 15 "$BASE/sse" > "$STREAM" &
 SSE_PID=$!
 sleep 3
 
@@ -106,7 +109,7 @@ esac
 
 echo "[3/3] initialize + tools/list"
 for BODY in "$INIT" "$INITIALIZED" "$LIST"; do
-  curl -sk -o /dev/null "${AUTH[@]}" -X POST "$POST" -H 'Content-Type: application/json' -d "$BODY"
+  curl -s -o /dev/null "${AUTH[@]}" -X POST "$POST" -H 'Content-Type: application/json' -d "$BODY"
   sleep 1
 done
 sleep 2
@@ -121,6 +124,6 @@ if grep -q '"id":2' "$STREAM"; then
   echo "  $BASE/sse"
 else
   echo "      FAIL - handshake opened but tools/list returned nothing."
-  echo "      Typical cause: the messages/ path is not routed to the pod."
+  echo "      Typical cause: the messages/ path is not routed to the server."
   exit 1
 fi
