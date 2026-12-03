@@ -7,9 +7,10 @@ Clone it, give it a name, replace the two sample tools with yours, and deploy it
 Neural Factory expects of a custom MCP server is already in place and tested.
 
 - Repository: <https://github.com/neural-factory/template-mcp>
-- The contract it implements: **Connections** > **Custom MCP servers** in the Neural Factory
-  documentation. That page says what Neural Factory sends and how it reads the answers; this
-  README says how to build to it.
+- The contract it implements:
+  [Custom MCP servers](https://docs.neuralfactory.ai/user-guide/connections/custom-mcp-servers)
+  in the Neural Factory documentation. That page says what Neural Factory sends and how it reads
+  the answers; this README says how to build to it.
 - Working with a coding agent? Point it at [`AGENTS.md`](AGENTS.md).
 
 ## Contents

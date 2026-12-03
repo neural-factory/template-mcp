@@ -3,6 +3,8 @@
 This repository is a template for a custom MCP server that Neural Factory connects to. Your task
 in a clone of it is usually: replace the sample tools with tools for one internal API or database.
 `README.md` is the full reference; read its section **Build your tools** before you write code.
+What Neural Factory sends and how it reads the answers is at
+<https://docs.neuralfactory.ai/user-guide/connections/custom-mcp-servers>.
 
 ## Where things are
 
